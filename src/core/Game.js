@@ -6,6 +6,8 @@ import { CollisionWorld } from '../world/CollisionWorld.js';
 import { Level } from '../world/Level.js';
 import { CharacterModel } from '../character/CharacterModel.js';
 import { ProceduralAnimator } from '../character/ProceduralAnimator.js';
+import { CharacterAnimator } from '../animation/CharacterAnimator.js';
+import { loadAnimationLibrary } from '../animation/AnimationLibrary.js';
 import { PlayerController } from '../character/PlayerController.js';
 import { ThirdPersonCamera } from '../camera/ThirdPersonCamera.js';
 import { HUD } from '../ui/HUD.js';
@@ -48,7 +50,7 @@ export class Game {
       this.hud.warn(`Character model failed to load (${err.message}). Using fallback mannequin.`);
     }
 
-    this.animator = new ProceduralAnimator(this.character, CONFIG.player);
+    this.animator = await this._createAnimator();
     this.player = new PlayerController({
       input: this.input,
       collision: this.collision,
@@ -72,6 +74,30 @@ export class Game {
     this.timer = new THREE.Timer();
     this.timer.connect(document); // pauses delta while the tab is hidden
     this.renderer.setAnimationLoop((t) => this._frame(t));
+  }
+
+  /** Clip-based animator; the procedural layer is only a fallback if clips can't be used. */
+  async _createAnimator() {
+    const rig = this.character.rig;
+    if (!rig?.isHumanoid) return new ProceduralAnimator(this.character, CONFIG.player);
+    this.hud.setLoadingText('Animations…');
+    const { clips, errors } = await loadAnimationLibrary(CONFIG.animation.baseUrl, rig, {
+      onProgress: (f) => this.hud.setLoadingProgress(f, 'Animations…'),
+    });
+    for (const e of errors) console.error(`[Animation] ${e.file} (${e.key}): ${e.message}`);
+    const missingCore = CONFIG.animation.required.filter((k) => !clips[k]);
+    if (missingCore.length) {
+      this.hud.warn(`Animation clips missing/failed: ${missingCore.join(', ')} — using procedural fallback. See console.`);
+      return new ProceduralAnimator(this.character, CONFIG.player);
+    }
+    if (errors.length) this.hud.warn(`Optional clips failed: ${errors.map((e) => e.file).join(', ')}`);
+    for (const [k, c] of Object.entries(clips)) {
+      console.info(
+        `[Animation] ${k}: ${c.file} [${c.start.toFixed(2)}–${c.end.toFixed(2)}s]` +
+          (c.loop ? ` speed ${c.naturalSpeed.toFixed(2)} m/s, stride ${c.stride.toFixed(2)} m` : ''),
+      );
+    }
+    return new CharacterAnimator(this.character, clips, CONFIG.player);
   }
 
   _setupRenderer() {
@@ -129,6 +155,8 @@ export class Game {
     this.sun.target.position.copy(this.player.position);
 
     this.hud.update(dt, this.player, CONFIG.player.sprintSpeed);
+    if (this.input.wasActionPressed('debug')) this.hud.toggleDebug();
+    this.hud.updateAnimDebug(this.animator.getDebugInfo?.() ?? null, this.player.state);
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
   }

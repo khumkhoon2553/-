@@ -27,3 +27,13 @@ body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; co
 .start-cta { margin-top: 18px; color: #ff9a5c; font-weight: 700; letter-spacing: 0.1em; }
 .start-hint { opacity: 0.5; font-size: 12px; margin-top: 6px; }
 .warning { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: rgba(160, 40, 30, 0.85); padding: 8px 14px; border-radius: 6px; font-size: 13px; max-width: 70vw; }
+.animdebug { top: 16px; right: 16px; min-width: 250px; font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.ad-title { font-weight: 700; letter-spacing: 0.1em; font-size: 11px; margin-bottom: 4px; }
+.ad-row { display: flex; justify-content: space-between; gap: 12px; }
+.ad-row span { opacity: 0.6; }
+.ad-row b { font-weight: 600; color: #ffcfa8; }
+.ad-clips { margin-top: 6px; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 6px; }
+.ad-clip { display: grid; grid-template-columns: 70px 1fr 36px; align-items: center; gap: 6px; }
+.ad-clip em { font-style: normal; text-align: right; opacity: 0.8; }
+.ad-bar { height: 5px; background: rgba(255,255,255,0.12); border-radius: 3px; overflow: hidden; }
+.ad-bar div { height: 100%; background: #ff7a33; }

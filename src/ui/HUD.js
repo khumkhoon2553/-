@@ -30,6 +30,15 @@ export class HUD {
         <div class="speedbar"><div data-el="speedFill"></div></div>
         <div class="state" data-el="state">idle</div>
       </div>
+      <div class="panel animdebug" data-el="animDebug">
+        <div class="ad-title">ANIMATION DEBUG <span class="muted">(\` to hide)</span></div>
+        <div class="ad-row"><span>state</span><b data-el="adState">—</b></div>
+        <div class="ad-row"><span>move</span><b data-el="adMove">—</b></div>
+        <div class="ad-row"><span>speed</span><b data-el="adSpeed">—</b></div>
+        <div class="ad-row"><span>rate</span><b data-el="adRate">—</b></div>
+        <div class="ad-row"><span>transition</span><b data-el="adTransition">—</b></div>
+        <div class="ad-clips" data-el="adClips"></div>
+      </div>
       <div class="warning hidden" data-el="warning"></div>
     `;
     container.appendChild(this.root);
@@ -38,9 +47,35 @@ export class HUD {
     this._t = 0;
   }
 
-  setLoadingProgress(f) {
+  setLoadingProgress(f, label = 'Character model…') {
     this.el.bar.style.width = `${Math.round(f * 100)}%`;
-    this.el.loadingText.textContent = `Character model… ${Math.round(f * 100)}%`;
+    this.el.loadingText.textContent = `${label} ${Math.round(f * 100)}%`;
+  }
+
+  setLoadingText(label) {
+    this.el.bar.style.width = '0%';
+    this.el.loadingText.textContent = label;
+  }
+
+  toggleDebug() {
+    this.el.animDebug.classList.toggle('hidden');
+  }
+
+  /** Development overlay: active clips + weights, state, speed, transition. */
+  updateAnimDebug(info, moveState) {
+    if (this._t !== 0 || this.el.animDebug.classList.contains('hidden')) return; // same 80 ms throttle as update()
+    this.el.adMove.textContent = moveState;
+    if (!info) {
+      this.el.adState.textContent = 'procedural fallback';
+      return;
+    }
+    this.el.adState.textContent = info.state;
+    this.el.adSpeed.textContent = `${info.speed.toFixed(2)} m/s`;
+    this.el.adRate.textContent = info.playbackRate > 0 ? `${info.playbackRate.toFixed(2)}x  phase ${info.phase.toFixed(2)}` : '—';
+    this.el.adTransition.textContent = info.transition;
+    this.el.adClips.innerHTML = info.clips
+      .map(([k, w]) => `<div class="ad-clip"><span>${k}</span><div class="ad-bar"><div style="width:${Math.round(w * 100)}%"></div></div><em>${Math.round(w * 100)}%</em></div>`)
+      .join('');
   }
 
   hideLoading() {

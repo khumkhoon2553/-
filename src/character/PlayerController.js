@@ -220,6 +220,8 @@ export class PlayerController {
       velY: this.velocity.y,
       landed: this.landed,
       landImpact: this.landImpact,
+      jumped: this.justJumped,
+      facing: this.facing,
       state: this.state,
     };
   }

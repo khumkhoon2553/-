@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp, TAU } from '../utils/math.js';
 
-// Temporary procedural animation layer for the un-animated rig:
-// lowers arms out of the T-pose and drives idle / run / sprint / air / landing
-// poses from movement state. It writes bone rotations directly, so it will be
-// replaced (or reduced to an additive layer) once real clips are played with
-// THREE.AnimationMixer in Phase 2.
+// FALLBACK ONLY. The game uses clip-based animation (src/animation/CharacterAnimator.js).
+// This sine-based pose layer runs only if the Mixamo clips fail to load, so the
+// character never stands in a raw T-pose. It must never run together with the
+// AnimationMixer: both write bone rotations directly.
 
 const UP = new THREE.Vector3(0, 1, 0);
 const FWD = new THREE.Vector3(0, 0, 1);

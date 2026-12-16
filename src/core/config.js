@@ -6,28 +6,36 @@ export const CONFIG = {
     targetHeight: 1.8, // source model is ~0.98 units tall; normalized at load time
   },
 
+  animation: {
+    // Mixamo FBX clips (Without Skin), retargeted onto the character at load time.
+    baseUrl: `${import.meta.env.BASE_URL}animations/`,
+    required: ['idle', 'walk', 'run', 'sprint', 'fall'],
+  },
+
   player: {
     spawn: [0, 0, 8],
     spawnFacing: Math.PI, // facing -Z (toward the course)
     radius: 0.32,
     height: 1.8,
 
-    runSpeed: 5.5,
-    sprintSpeed: 9.5,
-    groundAccel: 32, // 0 -> run
-    sprintAccel: 7, // run -> sprint (momentum build-up)
-    groundDecel: 26,
+    // Tuned to the retargeted clips' natural ground speeds on this rig
+    // (walk 1.16, run 3.19, sprint 4.19 m/s) so playback stays ~1.2-1.3x and feet don't slide.
+    runSpeed: 3.8,
+    sprintSpeed: 5.7,
+    groundAccel: 12, // 0 -> run in ~0.3 s (passes through the walk blend)
+    sprintAccel: 5, // run -> sprint (momentum build-up)
+    groundDecel: 14,
     groundTurnSpeed: 11, // rad/s the velocity direction can rotate on the ground
     skidDot: -0.45, // input vs. velocity dot below this = sharp reversal -> skid
     skidDecel: 34,
     airAccel: 9,
-    airMinControlSpeed: 3.5, // air steering speed cap when jumping from low speed
+    airMinControlSpeed: 2.5, // air steering speed cap when jumping from low speed
     turnSharpness: 14, // visual facing damping
 
     gravity: 26,
-    fallGravityMultiplier: 1.55,
+    fallGravityMultiplier: 1.2, // keeps the 4 m sprint gap clearable at sprintSpeed (level unchanged)
     lowJumpGravityMultiplier: 2.4, // released jump early -> shorter hop
-    jumpSpeed: 8.6, // ~1.4 m apex with jump held
+    jumpSpeed: 9.2, // ~1.6 m apex with jump held; airtime keeps the 4 m sprint gap clearable
     coyoteTime: 0.12,
     jumpBuffer: 0.14,
     maxFallSpeed: 45,

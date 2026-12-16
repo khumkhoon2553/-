@@ -11,6 +11,7 @@ export const ACTIONS = {
   interact: ['KeyF'], // Phase 3: cover (not implemented yet)
   fire: ['Mouse0'], // Phase 4: firearm (not implemented yet)
   reset: ['KeyR'], // debug: respawn
+  debug: ['Backquote'], // debug: toggle animation overlay
 };
 
 const GAME_KEYS = new Set(Object.values(ACTIONS).flat().filter((c) => !c.startsWith('Mouse')));

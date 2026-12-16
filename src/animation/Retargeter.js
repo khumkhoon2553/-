@@ -1,0 +1,330 @@
+import * as THREE from 'three';
+import { canonicalBoneName } from '../character/Rig.js';
+
+// Bakes Mixamo clips (authored on Mixamo's default skeleton) onto the player rig.
+//
+// Both skeletons are T-posed, face +Z, Y up, left on +X. For every bone the
+// rotation *relative to its own rest orientation* is transferred in a shared
+// (character) space:
+//     D(t)        = Wsrc(t) * WsrcRest^-1
+//     Wtgt(t)     = D(t) * WtgtRest
+//     localTgt(t) = WtgtParent(t)^-1 * Wtgt(t)
+// This is independent of each rig's bone-local axes, so it corrects the player
+// rig's differently-rolled right-arm bones. Hips translation is scaled by the
+// hips-height ratio (leg-length ratio) and converted from cm to rig meters.
+
+export const BAKE_FPS = 30;
+const FOOT_BONES = ['LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase'];
+
+const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _v = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+const _up = new THREE.Vector3(0, 1, 0);
+
+/** Rest data + sampling for a skeleton loaded from an animation FBX. */
+export class SourceSkeleton {
+  constructor(root) {
+    this.root = root;
+    root.updateMatrixWorld(true);
+    this.bones = new Map();
+    root.traverse((o) => {
+      if (o.isBone) this.bones.set(canonicalBoneName(o.name), o);
+    });
+    const rootInv = root.matrixWorld.clone().invert();
+    const rootQInv = root.getWorldQuaternion(new THREE.Quaternion()).invert();
+    this.rootInv = rootInv;
+    this.rootQInv = rootQInv;
+    this.restLocal = new Map();
+    this.restWorldQInv = new Map();
+    this.restPos = new Map();
+    for (const [name, b] of this.bones) {
+      this.restLocal.set(name, { q: b.quaternion.clone(), p: b.position.clone() });
+      this.restWorldQInv.set(name, rootQInv.clone().multiply(b.getWorldQuaternion(_q)).invert());
+      this.restPos.set(name, b.getWorldPosition(new THREE.Vector3()).applyMatrix4(rootInv));
+    }
+    this.hipsHeight = this.restPos.get('Hips').y;
+    this.mixer = new THREE.AnimationMixer(root);
+  }
+
+  /** Pose the skeleton at time t of clip. */
+  sample(clip, t) {
+    const action = this.mixer.clipAction(clip);
+    // reset() each time: a finished LoopOnce action pauses itself and would stop following t.
+    action.reset();
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.play();
+    action.time = Math.min(t, clip.duration);
+    this.mixer.update(0);
+    this.root.updateMatrixWorld(true);
+  }
+
+  worldQ(name, out) {
+    return out.copy(this.rootQInv).multiply(this.bones.get(name).getWorldQuaternion(_q2));
+  }
+
+  worldPos(name, out) {
+    return this.bones.get(name).getWorldPosition(out).applyMatrix4(this.rootInv);
+  }
+
+  reset() {
+    this.mixer.stopAllAction();
+    for (const [name, b] of this.bones) {
+      const r = this.restLocal.get(name);
+      b.quaternion.copy(r.q);
+      b.position.copy(r.p);
+    }
+    this.root.updateMatrixWorld(true);
+  }
+
+  /** Per-frame foot heights and hips height (source units) for segment detection. */
+  analyze(clip) {
+    const frames = Math.round(clip.duration * BAKE_FPS) + 1;
+    const out = { footMin: [], hipsY: [] };
+    for (let i = 0; i < frames; i++) {
+      this.sample(clip, i / BAKE_FPS);
+      let m = Infinity;
+      for (const n of FOOT_BONES) if (this.bones.has(n)) m = Math.min(m, this.worldPos(n, _v).y);
+      out.footMin.push(m);
+      out.hipsY.push(this.worldPos('Hips', _v).y);
+    }
+    this.reset();
+    return out;
+  }
+}
+
+/** Rest data for the player rig, in rig space (character frame, meters). */
+export class TargetSkeleton {
+  constructor(rig) {
+    this.rig = rig;
+    this.order = [...rig.bones.keys()]; // traversal order: parents before children
+    this.info = new Map();
+    const frameInv = rig.frame.matrixWorld.clone().invert();
+    for (const name of this.order) {
+      const bone = rig.bones.get(name);
+      const rest = rig.rest.get(name);
+      const parentName = bone.parent?.isBone ? canonicalBoneName(bone.parent.name) : null;
+      this.info.set(name, {
+        bone,
+        trackName: bone.name,
+        parentName,
+        restWorldQ: rest.parentQ.clone().multiply(rest.local),
+        restLocalQ: rest.local.clone(),
+        restLocalP: bone.position.clone(),
+        restLocalS: bone.scale.clone(),
+        // Static rig-space matrix of a non-bone parent (only the Hips' Armature parent).
+        staticParent: parentName ? null : frameInv.clone().multiply(bone.parent.matrixWorld),
+        staticParentQ: parentName ? null : rest.parentQ.clone(),
+      });
+    }
+    this.hipsHeight = rig.rest.get('Hips').position.y;
+    this.restFootY = {};
+    for (const n of FOOT_BONES) this.restFootY[n] = rig.rest.get(n)?.position.y ?? 0;
+  }
+}
+
+function frameTimes(start, end) {
+  const n = Math.max(1, Math.round((end - start) * BAKE_FPS));
+  const times = [];
+  for (let i = 0; i <= n; i++) times.push(Math.min(end, start + i / BAKE_FPS));
+  return times;
+}
+
+function median(arr) {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
+/**
+ * Bake `clip` from `src` onto `tgt`.
+ * opts: name, start, end (seconds in source clip), loop, inPlace (remove XZ travel),
+ *       removeRise (drop upward hips motion — physics does the jumping), groundAlign.
+ * Returns { clip, duration, loop, naturalSpeed, phaseOffset, stride, groundOffset }.
+ */
+export function bakeClip(src, clip, tgt, opts = {}) {
+  const start = opts.start ?? 0;
+  const end = opts.end ?? clip.duration;
+  const loop = !!opts.loop;
+  // For loops, sample [start, end) and close the loop with a copy of the first frame.
+  const times = frameTimes(start, end);
+  const sampleCount = loop ? times.length - 1 : times.length;
+  const scale = tgt.hipsHeight / src.hipsHeight; // source units -> rig meters, leg-length matched
+
+  const quats = new Map(tgt.order.map((n) => [n, []]));
+  const hipsDelta = [];
+  const hipsRest = src.restPos.get('Hips');
+  const world = new Map();
+  const yawSum = new THREE.Vector2();
+
+  for (let f = 0; f < sampleCount; f++) {
+    src.sample(clip, times[f]);
+    world.clear();
+    for (const name of tgt.order) {
+      const t = tgt.info.get(name);
+      const parentW = t.parentName ? world.get(t.parentName) : t.staticParentQ;
+      const w = new THREE.Quaternion();
+      if (src.bones.has(name)) {
+        src.worldQ(name, w).multiply(src.restWorldQInv.get(name)).multiply(t.restWorldQ);
+      } else {
+        w.copy(parentW).multiply(t.restLocalQ);
+      }
+      world.set(name, w);
+      const local = _q.copy(parentW).invert().multiply(w);
+      const arr = quats.get(name);
+      const prev = arr.length ? arr[arr.length - 1] : null;
+      if (prev && prev.dot(local) < 0) local.set(-local.x, -local.y, -local.z, -local.w); // keep keys continuous
+      arr.push(local.clone());
+    }
+    hipsDelta.push(src.worldPos('Hips', new THREE.Vector3()).sub(hipsRest).multiplyScalar(scale));
+    // Torso facing this frame: average of pelvis and shoulder-line yaw (unit vectors).
+    for (const [l, r] of [['LeftUpLeg', 'RightUpLeg'], ['LeftShoulder', 'RightShoulder']]) {
+      if (!src.bones.has(l) || !src.bones.has(r)) continue;
+      const lat = src.worldPos(l, new THREE.Vector3()).sub(src.worldPos(r, _v));
+      const yaw = Math.atan2(-lat.z, lat.x); // 0 = facing +Z, + = rotated about +Y
+      yawSum.x += Math.cos(yaw);
+      yawSum.y += Math.sin(yaw);
+    }
+  }
+  src.reset();
+
+  // --- Facing normalization ----------------------------------------------------
+  // Mixamo's standing/air clips use an angled stance (pelvis ~-43°, shoulders ~-20..-34°)
+  // which would make the character idle/fly turned away from its movement direction.
+  // Rotate the whole clip about the vertical axis so the average torso faces +Z;
+  // the authored stance is kept, only re-aimed. Locomotion loops average ~0°.
+  let yawCorrection = 0;
+  if (opts.faceForward !== false && (yawSum.x || yawSum.y)) {
+    yawCorrection = -Math.atan2(yawSum.y, yawSum.x);
+    const R = new THREE.Quaternion().setFromAxisAngle(_up, yawCorrection);
+    const P = tgt.info.get('Hips').staticParentQ;
+    const C = P.clone().invert().multiply(R).multiply(P); // local' = P^-1 R P local
+    for (const q of quats.get('Hips')) q.premultiply(C);
+    for (const d of hipsDelta) d.applyQuaternion(R);
+  }
+
+  // --- Root (hips) translation post-processing -------------------------------
+  const n = hipsDelta.length;
+  let rootTravelSpeed = 0;
+  if (opts.inPlace && n > 1) {
+    const first = hipsDelta[0].clone();
+    const last = hipsDelta[n - 1].clone();
+    // Loops: the travel per cycle is (last - first) extrapolated one frame (closing frame).
+    const travel = last.clone().sub(first).multiplyScalar(loop ? n / (n - 1) : 1);
+    rootTravelSpeed = Math.hypot(travel.x, travel.z) / (end - start);
+    let mx = 0, mz = 0;
+    hipsDelta.forEach((d, i) => {
+      const u = loop ? i / n : i / (n - 1);
+      d.x -= first.x + travel.x * u;
+      d.z -= first.z + travel.z * u;
+      mx += d.x; mz += d.z;
+    });
+    mx /= n; mz /= n;
+    for (const d of hipsDelta) { d.x -= mx; d.z -= mz; }
+  }
+  if (opts.removeRise) for (const d of hipsDelta) d.y = Math.min(d.y, 0);
+
+  // --- Forward kinematics in rig space for foot metrics -----------------------
+  const hipsInfo = tgt.info.get('Hips');
+  const hipsParentInv = hipsInfo.staticParent.clone().invert();
+  const restHipsRig = tgt.rig.rest.get('Hips').position;
+  const feet = FOOT_BONES.map(() => []);
+  const fk = (f, hipsLocalPos) => {
+    const mats = new Map();
+    for (const name of tgt.order) {
+      const t = tgt.info.get(name);
+      const parentM = t.parentName ? mats.get(t.parentName) : t.staticParent;
+      const p = name === 'Hips' ? hipsLocalPos : t.restLocalP;
+      const m = new THREE.Matrix4().compose(p, quats.get(name)[f], t.restLocalS);
+      mats.set(name, m.premultiply(parentM));
+    }
+    return mats;
+  };
+  const hipsLocal = hipsDelta.map((d) => restHipsRig.clone().add(d).applyMatrix4(hipsParentInv));
+  for (let f = 0; f < n; f++) {
+    const mats = fk(f, hipsLocal[f]);
+    FOOT_BONES.forEach((b, i) => feet[i].push(new THREE.Vector3().setFromMatrixPosition(mats.get(b))));
+  }
+
+  // Ground alignment: lowest foot/toe over the clip rests at its rest-pose height.
+  let groundOffset = 0;
+  if (opts.groundAlign) {
+    let lowest = Infinity;
+    FOOT_BONES.forEach((b, i) => {
+      for (const p of feet[i]) lowest = Math.min(lowest, p.y - tgt.restFootY[b]);
+    });
+    groundOffset = lowest;
+    for (const d of hipsDelta) d.y -= groundOffset;
+    for (const arr of feet) for (const p of arr) p.y -= groundOffset;
+    hipsLocal.forEach((_, i) => hipsLocal[i].copy(restHipsRig).add(hipsDelta[i]).applyMatrix4(hipsParentInv));
+  }
+
+  // Locomotion metrics. Ground speed = how fast the planted contact point (heel or
+  // toe, whichever is lowest) slides backward under the body *of this rig*, which
+  // accounts for its leg proportions. Root travel (source clips with root motion,
+  // scaled by hips height) is only a fallback: it ignores proportion differences.
+  let naturalSpeed = 0;
+  let phaseOffset = 0;
+  let speedSource = 'none';
+  if (loop && n > 2) {
+    const speeds = [];
+    for (let f = 0; f < n; f++) {
+      const g = (f + 1) % n;
+      let best = null;
+      FOOT_BONES.forEach((b, i) => {
+        const h = feet[i][f].y - tgt.restFootY[b];
+        if (!best || h < best.h) best = { i, h };
+      });
+      if (best.h > 0.03) continue; // nothing in contact this frame
+      speeds.push(-(feet[best.i][g].z - feet[best.i][f].z) * BAKE_FPS);
+    }
+    naturalSpeed = median(speeds.filter((v) => v > 0));
+    if (naturalSpeed > 0) speedSource = 'foot';
+    if (naturalSpeed <= 0 && rootTravelSpeed > 0.3) {
+      naturalSpeed = rootTravelSpeed;
+      speedSource = 'root';
+    }
+    // Phase 0 = left foot furthest forward (around heel strike).
+    let far = -Infinity;
+    feet[0].forEach((p, f) => {
+      if (p.z > far) { far = p.z; phaseOffset = f / n; }
+    });
+  }
+
+  // --- Build tracks -------------------------------------------------------
+  const keyTimes = [];
+  for (let f = 0; f < times.length; f++) keyTimes.push(times[f] - start);
+  const tracks = [];
+  for (const name of tgt.order) {
+    if (!src.bones.has(name)) continue;
+    const arr = quats.get(name);
+    const values = [];
+    for (let f = 0; f < times.length; f++) {
+      let q = arr[loop && f === sampleCount ? 0 : f];
+      if (loop && f === sampleCount && arr[f - 1].dot(q) < 0) q = q.clone().set(-q.x, -q.y, -q.z, -q.w);
+      values.push(q.x, q.y, q.z, q.w);
+    }
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${tgt.info.get(name).trackName}.quaternion`, keyTimes, values));
+  }
+  const pv = [];
+  for (let f = 0; f < times.length; f++) {
+    const p = hipsLocal[loop && f === sampleCount ? 0 : f];
+    pv.push(p.x, p.y, p.z);
+  }
+  tracks.push(new THREE.VectorKeyframeTrack(`${hipsInfo.trackName}.position`, keyTimes, pv));
+
+  const duration = end - start;
+  const baked = new THREE.AnimationClip(opts.name ?? clip.name, duration, tracks);
+  return {
+    clip: baked,
+    duration,
+    loop,
+    naturalSpeed,
+    phaseOffset,
+    stride: naturalSpeed * duration, // meters travelled per full cycle
+    speedSource,
+    groundOffset,
+    yawCorrection,
+  };
+}
