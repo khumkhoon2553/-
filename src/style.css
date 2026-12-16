@@ -1,0 +1,29 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
+body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #fff; }
+#app, canvas { display: block; width: 100%; height: 100%; }
+.hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
+.hidden { display: none !important; }
+.panel { position: absolute; background: rgba(12, 14, 18, 0.55); border-radius: 8px; padding: 10px 14px; font-size: 13px; line-height: 1.6; backdrop-filter: blur(4px); }
+.help { top: 16px; left: 16px; }
+.help b { color: #ff9a5c; font-weight: 600; }
+.muted { opacity: 0.55; font-size: 11px; margin-top: 4px; max-width: 220px; line-height: 1.4; }
+.stats { bottom: 16px; left: 16px; min-width: 170px; }
+.speed { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.speed small { font-size: 12px; opacity: 0.7; font-weight: 400; }
+.speedbar { height: 4px; background: rgba(255,255,255,0.15); border-radius: 2px; overflow: hidden; margin: 4px 0 6px; }
+.speedbar div { height: 100%; width: 0; background: #ff7a33; transition: width 0.08s linear; }
+.state { text-transform: uppercase; letter-spacing: 0.12em; font-size: 11px; opacity: 0.8; }
+.loading, .start { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.loading { background: #14171c; gap: 14px; }
+.loading-title { letter-spacing: 0.4em; font-weight: 700; }
+.bar { width: 280px; height: 4px; background: rgba(255,255,255,0.12); border-radius: 2px; overflow: hidden; }
+.bar-fill { height: 100%; width: 0; background: #ff7a33; }
+.loading-text { font-size: 12px; opacity: 0.6; }
+.start { pointer-events: auto; cursor: pointer; background: rgba(10, 12, 16, 0.35); }
+.start-panel { text-align: center; background: rgba(12,14,18,0.7); padding: 28px 44px; border-radius: 12px; }
+.start-title { font-size: 24px; font-weight: 800; letter-spacing: 0.2em; }
+.start-sub { opacity: 0.6; font-size: 13px; margin-top: 4px; }
+.start-cta { margin-top: 18px; color: #ff9a5c; font-weight: 700; letter-spacing: 0.1em; }
+.start-hint { opacity: 0.5; font-size: 12px; margin-top: 6px; }
+.warning { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: rgba(160, 40, 30, 0.85); padding: 8px 14px; border-radius: 6px; font-size: 13px; max-width: 70vw; }
