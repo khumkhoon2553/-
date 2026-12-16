@@ -14,12 +14,19 @@ export class ThirdPersonCamera {
     this.distance = cfg.distance;
     this.currentDistance = cfg.distance;
     this.pivot = new THREE.Vector3();
+    this.pivotHeight = cfg.pivotHeight;
+    this.pivotHeightTarget = cfg.pivotHeight;
     this.initialized = false;
     this.raycaster = new THREE.Raycaster();
     this._desired = new THREE.Vector3();
     this._right = new THREE.Vector3();
     this._shoulder = new THREE.Vector3();
     this._dir = new THREE.Vector3();
+  }
+
+  /** Lower the follow pivot when crouching/sliding (smoothed in updatePosition). */
+  setPivotHeight(h) {
+    this.pivotHeightTarget = h;
   }
 
   getForward(out) {
@@ -48,7 +55,8 @@ export class ThirdPersonCamera {
 
   updatePosition(dt, target, sprintRatio = 0) {
     const c = this.cfg;
-    this._desired.set(target.x, target.y + c.pivotHeight, target.z);
+    this.pivotHeight = dt > 0 ? damp(this.pivotHeight, this.pivotHeightTarget, 6, dt) : this.pivotHeightTarget;
+    this._desired.set(target.x, target.y + this.pivotHeight, target.z);
     if (!this.initialized) {
       this.pivot.copy(this._desired);
       this.initialized = true;

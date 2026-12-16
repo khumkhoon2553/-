@@ -59,6 +59,8 @@ export class Game {
       config: CONFIG.player,
       physics: CONFIG.physics,
     });
+    // Slide collision height follows the slide clip's real body height during the drop-in.
+    this.player.setSlideProfile(this.animator.slideProfile?.() ?? null);
     this.cameraRig.yaw = 0;
     this.cameraRig.snapTo(this.player.position);
 
@@ -156,7 +158,7 @@ export class Game {
 
     this.hud.update(dt, this.player, CONFIG.player.sprintSpeed);
     if (this.input.wasActionPressed('debug')) this.hud.toggleDebug();
-    this.hud.updateAnimDebug(this.animator.getDebugInfo?.() ?? null, this.player.state);
+    this.hud.updateAnimDebug(this.animator.getDebugInfo?.() ?? null, this.player.state, this.player);
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
   }

@@ -119,6 +119,15 @@ export class TargetSkeleton {
       });
     }
     this.hipsHeight = rig.rest.get('Hips').position.y;
+    // Highest point of the character (ears/hat) expressed in the Head bone's rest frame,
+    // so per-frame "top of head" follows head tilt. Bounds come from the skinned rest pose.
+    rig.frame.updateWorldMatrix(true, true);
+    const top = new THREE.Box3().setFromObject(rig.frame).applyMatrix4(frameInv).max.y;
+    const headRest = rig.rest.get('Head');
+    this.restTopY = top;
+    // Point (not vector): FK matrices include the model's normalization scale.
+    const headRigInv = frameInv.clone().multiply(rig.bones.get('Head').matrixWorld).invert();
+    this.headTopLocal = new THREE.Vector3(headRest.position.x, top, headRest.position.z).applyMatrix4(headRigInv);
     this.restFootY = {};
     for (const n of FOOT_BONES) this.restFootY[n] = rig.rest.get(n)?.position.y ?? 0;
   }
@@ -139,9 +148,16 @@ function median(arr) {
 
 /**
  * Bake `clip` from `src` onto `tgt`.
- * opts: name, start, end (seconds in source clip), loop, inPlace (remove XZ travel),
- *       removeRise (drop upward hips motion — physics does the jumping), groundAlign.
- * Returns { clip, duration, loop, naturalSpeed, phaseOffset, stride, groundOffset }.
+ * opts: name, start, end (seconds in source clip), loop,
+ *       inPlace     remove XZ travel (linear detrend + centering; locomotion loops),
+ *       lockXZ      pin hips XZ over the origin every frame (slides: physics moves the body),
+ *       anchorFeet  'start' | 'mean': shift so the ankles' midpoint sits on the origin
+ *                   (crouch/stand clips keep the hips' natural shift over the feet),
+ *       removeRise  drop upward hips motion (physics does the jumping),
+ *       groundAlign true: lowest foot/toe over the clip rests at its rest-pose height;
+ *                   'ends': same, using only the first/last frames.
+ * Returns { clip, duration, loop, naturalSpeed, phaseOffset, stride, groundOffset,
+ *           yawCorrection, topHeights (rig-space top-of-head height per baked frame) }.
  */
 export function bakeClip(src, clip, tgt, opts = {}) {
   const start = opts.start ?? 0;
@@ -157,6 +173,9 @@ export function bakeClip(src, clip, tgt, opts = {}) {
   const hipsRest = src.restPos.get('Hips');
   const world = new Map();
   const yawSum = new THREE.Vector2();
+  const srcFeet = [];
+  const frameYaw = new THREE.Vector2();
+  const torsoYawPerFrame = [];
 
   for (let f = 0; f < sampleCount; f++) {
     src.sample(clip, times[f]);
@@ -185,7 +204,12 @@ export function bakeClip(src, clip, tgt, opts = {}) {
       const yaw = Math.atan2(-lat.z, lat.x); // 0 = facing +Z, + = rotated about +Y
       yawSum.x += Math.cos(yaw);
       yawSum.y += Math.sin(yaw);
+      frameYaw.x += Math.cos(yaw);
+      frameYaw.y += Math.sin(yaw);
     }
+    torsoYawPerFrame.push(Math.atan2(frameYaw.y, frameYaw.x));
+    frameYaw.set(0, 0);
+    srcFeet.push(FOOT_BONES.map((b) => (src.bones.has(b) ? src.worldPos(b, new THREE.Vector3()) : null)));
   }
   src.reset();
 
@@ -194,14 +218,60 @@ export function bakeClip(src, clip, tgt, opts = {}) {
   // which would make the character idle/fly turned away from its movement direction.
   // Rotate the whole clip about the vertical axis so the average torso faces +Z;
   // the authored stance is kept, only re-aimed. Locomotion loops average ~0°.
+  //
+  // faceForward: 'travel' instead aims the direction of *movement* at +Z — for clips
+  // that travel with a side-on torso (sneak walk, baseball slide), where aiming the
+  // torso would make the legs run diagonally. Travel = root motion if the source has
+  // it, otherwise the reverse of the planted foot's motion (in-place loops).
   let yawCorrection = 0;
-  if (opts.faceForward !== false && (yawSum.x || yawSum.y)) {
-    yawCorrection = -Math.atan2(yawSum.y, yawSum.x);
-    const R = new THREE.Quaternion().setFromAxisAngle(_up, yawCorrection);
+  let travelYaw = null;
+  {
+    const root = hipsDelta[hipsDelta.length - 1].clone().sub(hipsDelta[0]);
+    root.y = 0;
+    if (root.length() > 0.3) {
+      travelYaw = Math.atan2(root.x, root.z);
+    } else if (srcFeet.length > 2) {
+      const sum = new THREE.Vector3();
+      for (let f = 0; f < srcFeet.length - 1; f++) {
+        let bi = -1, bh = Infinity;
+        FOOT_BONES.forEach((b, i) => {
+          if (!srcFeet[f][i]) return;
+          const h = srcFeet[f][i].y - src.restPos.get(b).y;
+          if (h < bh) { bh = h; bi = i; }
+        });
+        if (bi < 0 || bh > 3) continue; // source cm: not planted
+        sum.add(srcFeet[f + 1][bi].clone().sub(srcFeet[f][bi]));
+      }
+      sum.y = 0;
+      if (sum.length() > 1e-3) travelYaw = Math.atan2(-sum.x, -sum.z);
+    }
+  }
+  const torsoYaw = yawSum.x || yawSum.y ? Math.atan2(yawSum.y, yawSum.x) : 0;
+  const ff = opts.faceForward;
+  // Per-frame correction: constant, or blended { from, to } (smoothstep over the clip).
+  let correctionAt = null;
+  if (ff && typeof ff === 'object') {
+    yawCorrection = ff.to;
+    const span = Math.max(1, hipsDelta.length - 1);
+    correctionAt = (f) => {
+      const u = f / span;
+      const w = u * u * (3 - 2 * u);
+      return ff.from + (ff.to - ff.from) * w;
+    };
+  } else if (ff !== false) {
+    const aimYaw = ff === 'travel' && travelYaw !== null ? travelYaw : torsoYaw;
+    yawCorrection = -aimYaw;
+    correctionAt = () => yawCorrection;
+  }
+  if (correctionAt) {
     const P = tgt.info.get('Hips').staticParentQ;
-    const C = P.clone().invert().multiply(R).multiply(P); // local' = P^-1 R P local
-    for (const q of quats.get('Hips')) q.premultiply(C);
-    for (const d of hipsDelta) d.applyQuaternion(R);
+    const Pinv = P.clone().invert();
+    const R = new THREE.Quaternion();
+    quats.get('Hips').forEach((q, f) => {
+      R.setFromAxisAngle(_up, correctionAt(f));
+      q.premultiply(Pinv.clone().multiply(R).multiply(P)); // local' = P^-1 R P local
+      hipsDelta[f].applyQuaternion(R);
+    });
   }
 
   // --- Root (hips) translation post-processing -------------------------------
@@ -223,6 +293,7 @@ export function bakeClip(src, clip, tgt, opts = {}) {
     mx /= n; mz /= n;
     for (const d of hipsDelta) { d.x -= mx; d.z -= mz; }
   }
+  if (opts.lockXZ) for (const d of hipsDelta) { d.x = 0; d.z = 0; }
   if (opts.removeRise) for (const d of hipsDelta) d.y = Math.min(d.y, 0);
 
   // --- Forward kinematics in rig space for foot metrics -----------------------
@@ -230,6 +301,7 @@ export function bakeClip(src, clip, tgt, opts = {}) {
   const hipsParentInv = hipsInfo.staticParent.clone().invert();
   const restHipsRig = tgt.rig.rest.get('Hips').position;
   const feet = FOOT_BONES.map(() => []);
+  const heads = [];
   const fk = (f, hipsLocalPos) => {
     const mats = new Map();
     for (const name of tgt.order) {
@@ -245,18 +317,38 @@ export function bakeClip(src, clip, tgt, opts = {}) {
   for (let f = 0; f < n; f++) {
     const mats = fk(f, hipsLocal[f]);
     FOOT_BONES.forEach((b, i) => feet[i].push(new THREE.Vector3().setFromMatrixPosition(mats.get(b))));
+    heads.push(tgt.headTopLocal.clone().applyMatrix4(mats.get('Head'))); // top of head/ears, rig space
   }
 
-  // Ground alignment: lowest foot/toe over the clip rests at its rest-pose height.
+  // Feet anchoring (XZ) and ground alignment (Y): one rigid shift of the whole pose.
+  const shift = new THREE.Vector3();
+  if (opts.anchorFeet) {
+    const frames = opts.anchorFeet === 'start' ? [0] : [...Array(n).keys()];
+    for (const f of frames) {
+      shift.x += (feet[0][f].x + feet[1][f].x) / 2; // LeftFoot / RightFoot ankles
+      shift.z += (feet[0][f].z + feet[1][f].z) / 2;
+    }
+    shift.x /= frames.length;
+    shift.z /= frames.length;
+  }
   let groundOffset = 0;
   if (opts.groundAlign) {
+    // 'ends': only the first/last frames count (slides: mid-clip the hip and thigh
+    // are the ground contact while the feet kick up).
+    const use = (f) => opts.groundAlign !== 'ends' || f < 3 || f >= n - 3;
     let lowest = Infinity;
     FOOT_BONES.forEach((b, i) => {
-      for (const p of feet[i]) lowest = Math.min(lowest, p.y - tgt.restFootY[b]);
+      feet[i].forEach((p, f) => {
+        if (use(f)) lowest = Math.min(lowest, p.y - tgt.restFootY[b]);
+      });
     });
     groundOffset = lowest;
-    for (const d of hipsDelta) d.y -= groundOffset;
-    for (const arr of feet) for (const p of arr) p.y -= groundOffset;
+    shift.y = lowest;
+  }
+  if (shift.lengthSq() > 0) {
+    for (const d of hipsDelta) d.sub(shift);
+    for (const arr of feet) for (const p of arr) p.sub(shift);
+    for (const p of heads) p.sub(shift);
     hipsLocal.forEach((_, i) => hipsLocal[i].copy(restHipsRig).add(hipsDelta[i]).applyMatrix4(hipsParentInv));
   }
 
@@ -326,5 +418,10 @@ export function bakeClip(src, clip, tgt, opts = {}) {
     speedSource,
     groundOffset,
     yawCorrection,
+    torsoYaw,
+    travelYaw,
+    torsoYawStart: torsoYawPerFrame[0] ?? 0,
+    torsoYawEnd: torsoYawPerFrame[torsoYawPerFrame.length - 1] ?? 0,
+    topHeights: heads.map((p) => p.y), // highest point of the body per frame (m)
   };
 }

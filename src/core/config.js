@@ -40,6 +40,26 @@ export const CONFIG = {
     jumpBuffer: 0.14,
     maxFallSpeed: 45,
 
+    // --- Phase 2: crouch & slide ---------------------------------------------
+    // Collision heights come from the retargeted clips' real body height on this
+    // rig: Crouched Walking reaches 1.48 m (a stooped sneak), Running Slide's hold
+    // pose 0.63-0.73 m. Crouch tunnels therefore need >= 1.55 m clearance.
+    crouchHeight: 1.5,
+    slideHeight: 0.9,
+    crouchSpeed: 1.15, // Crouched Walking's natural speed on this rig: 1.00 m/s
+    crouchAccel: 10,
+    slideMinSpeed: 4.6, // must be sprinting (run 3.8 is too slow)
+    slideBoost: 0.5, // small push on entry; capped by slideMaxSpeed
+    slideMaxSpeed: 6.6,
+    slideFriction: 3.2, // m/s² while sliding (~0.33 g kinetic friction)
+    slideExitSpeed: 2.4,
+    slideMaxTime: 1.6,
+    slideTurnRate: 1.1, // rad/s of steering while sliding
+    slideForcedSpeed: 1.6, // minimum speed while stuck under an obstacle too low to crouch
+    walkStateMax: 2.0, // below this ground speed the state reads WALK
+    landStateImpact: 6.5, // fall speed that counts as a LAND state
+    landStateTime: 0.2,
+
     stepHeight: 0.42, // auto step-up on small ledges/stairs
     groundSnap: 0.35, // stick to ground when running down steps
     killY: -25,
@@ -52,6 +72,8 @@ export const CONFIG = {
     minDistance: 1.6,
     maxDistance: 7,
     pivotHeight: 1.55,
+    crouchPivotHeight: 1.15,
+    slidePivotHeight: 0.8,
     shoulderOffset: 0.45, // over-the-shoulder framing (future aiming)
     sensitivity: 0.0022,
     minPitch: -0.45,

@@ -11,7 +11,8 @@ const PALETTE = {
   cover: 0x3fa392, // Phase 3 cover
   wall: 0x6f7784,
   wallrun: 0x5a7bd8, // future wall-run surface
-  slide: 0xe6b630, // future slide/crouch-under obstacle
+  slide: 0xe6b630, // slide-under obstacle (clearance below crouch height)
+  crouch: 0x9b6fd6, // crouch-under obstacle (clearance below standing height)
   vault: 0xff9f66, // future vault-height obstacle
 };
 
@@ -92,6 +93,38 @@ export class Level {
     return collider;
   }
 
+  /** Flat, non-colliding floor marking (lane lines, distance marks, start pads). */
+  addDecal({ x = 0, z = 0, w = 1, d = 1, color = 0xffffff }) {
+    if (!this._decalMats) this._decalMats = new Map();
+    if (!this._decalMats.has(color)) {
+      this._decalMats.set(color, new THREE.MeshStandardMaterial({ color, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2 }));
+    }
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d), this._decalMats.get(color));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, 0.004, z);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  /** A bar spanning the lane between two posts; bottom at `clear` (m). */
+  _bar(x, z, width, clear, type) {
+    const B = (o) => this.addBlock(o);
+    B({ x: x - width / 2, z, w: 0.3, h: clear, d: 0.3, type: 'wall' });
+    B({ x: x + width / 2, z, w: 0.3, h: clear, d: 0.3, type: 'wall' });
+    B({ x, y: clear, z, w: width + 0.3, h: 0.3, d: 0.4, type });
+  }
+
+  /** Roofed tunnel along -Z: inner width w, clearance `clear`, from z0 to z1 (z0 > z1). */
+  _tunnel(x, z0, z1, w, clear, type, wallH = 2.4) {
+    const B = (o) => this.addBlock(o);
+    const d = z0 - z1;
+    const z = (z0 + z1) / 2;
+    B({ x: x - w / 2 - 0.25, z, w: 0.5, h: wallH, d, type: 'wall' });
+    B({ x: x + w / 2 + 0.25, z, w: 0.5, h: wallH, d, type: 'wall' });
+    B({ x, y: clear, z, w: w + 1, h: wallH - clear, d, type });
+  }
+
   /**
    * Hook for later phases: place a static environment model (e.g. a Tripo GLB)
    * and give it a box collider from its bounds.
@@ -159,6 +192,66 @@ export class Level {
     B({ x: -3.5, z: 6.5, w: 1.6, h: 0.4, d: 1.6, type: 'platform' });
     B({ x: -4.5, z: 9, w: 1.4, h: 1.0, d: 1.4, type: 'platform' });
 
+    this._buildPhase2Course();
     return this;
+  }
+
+  // --- Phase 2: crouch & slide course (x = 26..50, runs toward -Z) ---------------
+  // Clearances: standing capsule 1.8 m, crouch 1.5 m, slide 0.9 m.
+  //   crouch obstacles (purple) clear 1.6 m -> crouch or slide under
+  //   slide obstacles  (yellow) clear 1.0 m -> slide only
+  _buildPhase2Course() {
+    const B = (o) => this.addBlock(o);
+    const D = (o) => this.addDecal(o);
+    const START = 0x2f9e5a;
+    const LINE = 0xf2f2f2;
+
+    // A) Slide test lane (x = 28): open floor with distance marks every metre from the
+    //    line at z = 0. Sprint from the green pad, slide at the line, read the distance.
+    D({ x: 28, z: -8, w: 0.08, d: 34, color: LINE });
+    D({ x: 26.6, z: -8, w: 0.05, d: 34, color: LINE });
+    D({ x: 29.4, z: -8, w: 0.05, d: 34, color: LINE });
+    D({ x: 28, z: 7, w: 2.8, d: 1.2, color: START });
+    for (let m = 0; m <= 16; m++) D({ x: 28, z: -m, w: m % 5 === 0 ? 2.8 : 1.4, d: m % 5 === 0 ? 0.12 : 0.06, color: m === 0 ? START : LINE });
+
+    // B) Slide barriers (x = 33): three bars at 1.0 m, then a 4 m long slab at 1.0 m.
+    //    Sliding out of speed under the slab keeps you sliding slowly until clear.
+    D({ x: 33, z: 7, w: 3, d: 1.2, color: START });
+    this._bar(33, -4, 3, 1.0, 'slide');
+    this._bar(33, -14, 3, 1.0, 'slide');
+    this._bar(33, -22, 3, 1.0, 'slide');
+    this._tunnel(33, -28, -32, 3, 1.0, 'slide', 2.0);
+
+    // C) Crouch obstacles (x = 38): a crouch bar, an 8 m crouch tunnel, then a
+    //    tunnel with a dog-leg (a sidestep while crouched) and a crouch-height gap.
+    D({ x: 38, z: 7, w: 3, d: 1.2, color: START });
+    this._bar(38, -2, 3, 1.6, 'crouch');
+    this._tunnel(38, -6, -14, 2.2, 1.6, 'crouch');
+    this._tunnel(38, -18, -21, 1.6, 1.6, 'crouch');
+    this._tunnel(39.4, -21, -24, 3.0, 1.6, 'crouch'); // wider joint section
+    this._tunnel(40.8, -24, -27, 1.6, 1.6, 'crouch');
+    // Window: a wall with a 1.6 m-tall opening at the bottom.
+    B({ x: 36.5, z: -31, w: 1.6, h: 2.6, d: 0.4, type: 'wall' });
+    B({ x: 41.0, z: -31, w: 3.0, h: 2.6, d: 0.4, type: 'wall' });
+    B({ x: 38.4, y: 1.6, z: -31, w: 2.2, h: 1.0, d: 0.4, type: 'crouch' });
+
+    // D) Narrow corridor (x = 44): 1.0 m wide, 14 m long, crouch section in the
+    //    middle, slide slot near the end.
+    D({ x: 44, z: 7, w: 1.0, d: 1.2, color: START });
+    const cz = -7;
+    B({ x: 43.25, z: cz, w: 0.5, h: 2.4, d: 14, type: 'wall' });
+    B({ x: 44.75, z: cz, w: 0.5, h: 2.4, d: 14, type: 'wall' });
+    B({ x: 44, y: 1.6, z: -6, w: 1.0, h: 0.8, d: 4, type: 'crouch' });
+    B({ x: 44, y: 1.0, z: -12, w: 1.0, h: 0.3, d: 0.4, type: 'slide' });
+
+    // E) Combined course (x = 49): sprint -> slide under the bar -> slide momentum
+    //    carries into a crouch tunnel -> stand up -> jump up -> gap jump -> top.
+    D({ x: 49, z: 9, w: 3, d: 1.2, color: START });
+    D({ x: 49, z: -1, w: 3, d: 0.12, color: START }); // slide here
+    this._bar(49, -4, 3, 1.0, 'slide');
+    this._tunnel(49, -5, -11, 3, 1.6, 'crouch'); // a slide from the line ends inside
+    B({ x: 49, z: -19, w: 3.5, h: 1.2, d: 3, type: 'route' });
+    B({ x: 49, z: -24.5, w: 3.5, h: 1.2, d: 3, type: 'route' }); // 2.5 m gap
+    B({ x: 49, z: -27.5, w: 3.5, h: 2.2, d: 3, type: 'route' }); // step up +1 m
   }
 }

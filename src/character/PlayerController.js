@@ -3,18 +3,24 @@ import { clamp, dampAngle, wrapAngle } from '../utils/math.js';
 
 export const PlayerState = Object.freeze({
   IDLE: 'idle',
+  WALK: 'walk',
   RUN: 'run',
   SPRINT: 'sprint',
   JUMP: 'jump',
   FALL: 'fall',
-  // Reserved for later phases (not implemented yet):
+  LAND: 'land',
   CROUCH: 'crouch',
+  CROUCH_WALK: 'crouch_walk',
   SLIDE: 'slide',
+  // Reserved for later phases (not implemented yet):
   VAULT: 'vault',
   CLIMB: 'climb',
   WALLRUN: 'wallrun',
   COVER: 'cover',
 });
+
+/** Body posture: decides collision height and which movement rules apply. */
+export const Posture = Object.freeze({ STAND: 'stand', CROUCH: 'crouch', SLIDE: 'slide' });
 
 const _fwd = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -24,6 +30,15 @@ const _delta = new THREE.Vector3();
 // Momentum-based kinematic controller: camera-relative input, run -> sprint
 // speed build-up, direction turning with skid on sharp reversals, preserved
 // air momentum, coyote time, jump buffering and variable jump height.
+//
+// Posture layer (Phase 2):
+//   C            toggle crouch (grounded). Standing up needs overhead clearance;
+//                if blocked, the stand is queued and happens once clear.
+//   Shift + C    slide, if sprinting fast enough (otherwise crouch).
+//   Slide        keeps momentum, loses speed to friction, limited steering; ends when
+//                slow or after slideMaxTime. Ends standing if there's room, crouched
+//                if only crouch fits, and keeps sliding slowly if neither fits.
+//   Jump         from crouch/slide only if standing clearance exists.
 export class PlayerController {
   constructor({ input, collision, cameraRig, character, config, physics }) {
     this.input = input;
@@ -37,6 +52,8 @@ export class PlayerController {
     this.velocity = new THREE.Vector3();
     this.moveDir = new THREE.Vector3(0, 0, -1);
     this.body = { position: this.position, radius: config.radius, height: config.height };
+    // Collision height over time during the slide drop-in (set from the slide clip).
+    this.slideProfile = { dropDuration: 0.25, heightAt: (t) => config.height + (config.slideHeight - config.height) * Math.min(1, t / 0.25) };
     this.respawn();
   }
 
@@ -52,6 +69,84 @@ export class PlayerController {
     this.landImpact = 0;
     this.state = PlayerState.FALL;
     this.contacts = [];
+    this.posture = Posture.STAND;
+    this.body.height = this.cfg.height;
+    this.standQueued = false;
+    this.standBlocked = false;
+    this.slideTime = 0;
+    this.slideStartSpeed = 0;
+    this.slideForced = false;
+    this.airTime = 0;
+    this.landTimer = 0;
+  }
+
+  /** Use the slide clip's real body height while dropping into the slide. */
+  setSlideProfile(profile) {
+    if (profile) this.slideProfile = profile;
+  }
+
+  heightFor(posture) {
+    if (posture === Posture.CROUCH) return this.cfg.crouchHeight;
+    if (posture === Posture.SLIDE) return this.cfg.slideHeight;
+    return this.cfg.height;
+  }
+
+  /** True if a body of height h fits at the current position. */
+  canFit(h) {
+    return !this.collision.intersectsAny(this.position, this.body.radius, h);
+  }
+
+  _setPosture(p) {
+    this.posture = p;
+    this.body.height = this.heightFor(p);
+    if (p !== Posture.CROUCH) this.standQueued = false;
+    if (p !== Posture.SLIDE) this.slideForced = false;
+  }
+
+  _startSlide() {
+    const cfg = this.cfg;
+    const v = this.velocity;
+    const hs = Math.hypot(v.x, v.z);
+    const speed = Math.min(cfg.slideMaxSpeed, hs + cfg.slideBoost);
+    this.moveDir.set(v.x / hs, 0, v.z / hs);
+    v.x = this.moveDir.x * speed;
+    v.z = this.moveDir.z * speed;
+    this.slideStartSpeed = speed;
+    this.slideTime = 0;
+    this.posture = Posture.SLIDE; // height follows the drop profile, see _postureAfterMove
+    this.slideForced = false;
+  }
+
+  /** Leave the slide into the tallest posture that fits. Returns false if none fits. */
+  _endSlide() {
+    if (this.canFit(this.cfg.height)) {
+      this._setPosture(Posture.STAND);
+      return true;
+    }
+    if (this.canFit(this.cfg.crouchHeight)) {
+      this._setPosture(Posture.CROUCH);
+      this.standQueued = true; // stand up automatically once out from under the obstacle
+      return true;
+    }
+    return false;
+  }
+
+  _postureInput() {
+    const cfg = this.cfg;
+    const input = this.input;
+    if (input.wasActionPressed('crouch') && this.grounded) {
+      if (this.posture === Posture.STAND) {
+        const sprintSlide = input.isActionDown('sprint') && this.horizontalSpeed >= cfg.slideMinSpeed;
+        if (sprintSlide) this._startSlide();
+        else this._setPosture(Posture.CROUCH);
+      } else if (this.posture === Posture.CROUCH) {
+        if (this.canFit(cfg.height)) this._setPosture(Posture.STAND);
+        else this.standQueued = !this.standQueued; // blocked: queue (or cancel) standing up
+      }
+      // Posture.SLIDE: C is ignored — no second slide, no standing mid-slide.
+    }
+    if (this.posture === Posture.CROUCH && this.standQueued && this.canFit(cfg.height)) this._setPosture(Posture.STAND);
+    this.standBlocked = this.posture === Posture.CROUCH && this.standQueued;
   }
 
   get horizontalSpeed() {
@@ -83,11 +178,15 @@ export class PlayerController {
     if (hasInput) _dir.normalize();
     const sprinting = hasInput && input.isActionDown('sprint');
 
-    this._horizontal(dt, hasInput, sprinting);
+    this._postureInput();
+    if (this.posture === Posture.SLIDE) this._slideHorizontal(dt, hasInput);
+    else this._horizontal(dt, hasInput, sprinting && this.posture === Posture.STAND);
     this._vertical(dt);
     this._integrate(dt);
+    this._postureAfterMove(dt);
     this._facingUpdate(dt);
-    this._stateUpdate();
+    this._stateUpdate(dt);
+    this.cameraRig.setPivotHeight?.(this._cameraPivot());
 
     this.character.root.position.copy(this.position);
     this.character.root.rotation.y = this.facing;
@@ -101,7 +200,8 @@ export class PlayerController {
     if (this.grounded) {
       if (speed > 0.05) this.moveDir.set(v.x / speed, 0, v.z / speed);
       if (hasInput) {
-        const target = sprinting ? cfg.sprintSpeed : cfg.runSpeed;
+        const crouched = this.posture === Posture.CROUCH;
+        const target = crouched ? cfg.crouchSpeed : sprinting ? cfg.sprintSpeed : cfg.runSpeed;
         const dot = this.moveDir.dot(_dir);
         if (speed > cfg.runSpeed * 0.5 && dot < cfg.skidDot) {
           speed = Math.max(0, speed - cfg.skidDecel * dt); // skid before reversing
@@ -114,7 +214,7 @@ export class PlayerController {
             this.moveDir.set(Math.sin(cur + step), 0, Math.cos(cur + step));
           }
           if (speed < target) {
-            const accel = speed < cfg.runSpeed ? cfg.groundAccel : cfg.sprintAccel;
+            const accel = crouched ? cfg.crouchAccel : speed < cfg.runSpeed ? cfg.groundAccel : cfg.sprintAccel;
             speed = Math.min(target, speed + accel * dt);
           } else {
             speed = Math.max(target, speed - cfg.groundDecel * dt);
@@ -138,6 +238,48 @@ export class PlayerController {
     }
   }
 
+  _slideHorizontal(dt, hasInput) {
+    const cfg = this.cfg;
+    const v = this.velocity;
+    let speed = Math.hypot(v.x, v.z);
+    if (speed > 0.05) this.moveDir.set(v.x / speed, 0, v.z / speed);
+    if (this.grounded) speed = Math.max(0, speed - cfg.slideFriction * dt);
+    if (this.slideForced) speed = Math.max(speed, cfg.slideForcedSpeed); // squeezing under an obstacle
+    if (hasInput) {
+      // Limited steering: the slide direction bends slowly toward the input.
+      const cur = Math.atan2(this.moveDir.x, this.moveDir.z);
+      const want = wrapAngle(Math.atan2(_dir.x, _dir.z) - cur);
+      const step = clamp(want, -cfg.slideTurnRate * dt, cfg.slideTurnRate * dt);
+      this.moveDir.set(Math.sin(cur + step), 0, Math.cos(cur + step));
+    }
+    v.x = this.moveDir.x * speed;
+    v.z = this.moveDir.z * speed;
+  }
+
+  _postureAfterMove(dt) {
+    const cfg = this.cfg;
+    this.airTime = this.grounded ? 0 : this.airTime + dt;
+    if (this.posture !== Posture.SLIDE) return;
+    this.slideTime += dt;
+    // Collision height follows the body while dropping in (only ever shrinks here).
+    this.body.height = Math.min(this.body.height, Math.max(cfg.slideHeight, this.slideProfile.heightAt(this.slideTime)));
+    if (!this.grounded && this.airTime > cfg.coyoteTime) {
+      this._endSlide() || this._setPosture(Posture.CROUCH); // slid off a ledge
+      return;
+    }
+    const slow = this.horizontalSpeed < cfg.slideExitSpeed && !this.slideForced;
+    if (slow || this.slideTime >= cfg.slideMaxTime || this.slideForced) {
+      this.slideForced = !this._endSlide();
+    }
+  }
+
+  _cameraPivot() {
+    const c = this.cameraRig.cfg;
+    if (this.posture === Posture.SLIDE) return c.slidePivotHeight;
+    if (this.posture === Posture.CROUCH) return c.crouchPivotHeight;
+    return c.pivotHeight;
+  }
+
   _vertical(dt) {
     const cfg = this.cfg;
     const v = this.velocity;
@@ -147,6 +289,11 @@ export class PlayerController {
     v.y = Math.max(v.y - g * dt, -cfg.maxFallSpeed);
 
     this.justJumped = false;
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && this.posture !== Posture.STAND) {
+      // Jumping out of a crouch or slide stands up first — only if there is room.
+      if (this.canFit(cfg.height)) this._setPosture(Posture.STAND);
+      else this.jumpBufferTimer = 0;
+    }
     if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
       v.y = cfg.jumpSpeed;
       this.grounded = false;
@@ -194,22 +341,30 @@ export class PlayerController {
 
     this.landed = grounded && !wasGrounded;
     this.landImpact = this.landed ? Math.max(0, fallSpeed) : 0;
+    if (this.landed && this.landImpact >= cfg.landStateImpact) this.landTimer = cfg.landStateTime;
     this.grounded = grounded;
   }
 
   _facingUpdate(dt) {
     const v = this.velocity;
     if (Math.hypot(v.x, v.z) > 0.3) {
-      const sharp = this.grounded ? this.cfg.turnSharpness : this.cfg.turnSharpness * 0.35;
+      let sharp = this.grounded ? this.cfg.turnSharpness : this.cfg.turnSharpness * 0.35;
+      if (this.posture === Posture.SLIDE) sharp *= 0.5; // the body follows the slide line lazily
       this.facing = dampAngle(this.facing, Math.atan2(v.x, v.z), sharp, dt);
     }
   }
 
-  _stateUpdate() {
+  _stateUpdate(dt) {
     const hs = this.horizontalSpeed;
-    if (!this.grounded) this.state = this.velocity.y > 0 ? PlayerState.JUMP : PlayerState.FALL;
+    const cfg = this.cfg;
+    this.landTimer = Math.max(0, this.landTimer - dt);
+    if (this.posture === Posture.SLIDE) this.state = PlayerState.SLIDE;
+    else if (!this.grounded) this.state = this.velocity.y > 0 ? PlayerState.JUMP : PlayerState.FALL;
+    else if (this.posture === Posture.CROUCH) this.state = hs < 0.15 ? PlayerState.CROUCH : PlayerState.CROUCH_WALK;
+    else if (this.landTimer > 0 && hs < cfg.walkStateMax) this.state = PlayerState.LAND;
     else if (hs < 0.15) this.state = PlayerState.IDLE;
-    else if (hs > this.cfg.runSpeed + 0.25) this.state = PlayerState.SPRINT;
+    else if (hs < cfg.walkStateMax) this.state = PlayerState.WALK;
+    else if (hs > cfg.runSpeed + 0.25) this.state = PlayerState.SPRINT;
     else this.state = PlayerState.RUN;
   }
 
@@ -223,6 +378,14 @@ export class PlayerController {
       jumped: this.justJumped,
       facing: this.facing,
       state: this.state,
+      posture: this.posture,
+      slideTime: this.slideTime,
+      // 0 at slide start -> 1 when speed has decayed to the exit speed.
+      slideProgress:
+        this.posture === Posture.SLIDE
+          ? clamp((this.slideStartSpeed - this.horizontalSpeed) / Math.max(0.1, this.slideStartSpeed - this.cfg.slideExitSpeed), 0, 1)
+          : 0,
+      slideForced: this.slideForced,
     };
   }
 }

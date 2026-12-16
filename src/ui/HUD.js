@@ -12,7 +12,7 @@ export class HUD {
       <div class="start hidden" data-el="start">
         <div class="start-panel">
           <div class="start-title">PARKOUR PROTOTYPE</div>
-          <div class="start-sub">Phase 1 · Movement sandbox</div>
+          <div class="start-sub">Phase 2 · Crouch &amp; slide</div>
           <div class="start-cta">Click to play</div>
           <div class="start-hint">Mouse look · Esc releases the mouse</div>
         </div>
@@ -21,9 +21,11 @@ export class HUD {
         <div><b>WASD</b> move</div>
         <div><b>Shift</b> sprint</div>
         <div><b>Space</b> jump (hold = higher)</div>
+        <div><b>C</b> crouch (toggle)</div>
+        <div><b>Shift+C</b> slide (while sprinting)</div>
         <div><b>Mouse</b> look · <b>Wheel</b> zoom</div>
         <div><b>R</b> respawn</div>
-        <div class="muted">C crouch · Shift+C slide · F cover · LMB fire — later phases</div>
+        <div class="muted">F cover · LMB fire — later phases</div>
       </div>
       <div class="panel stats">
         <div class="speed"><span data-el="speed">0.0</span><small> m/s</small></div>
@@ -34,6 +36,7 @@ export class HUD {
         <div class="ad-title">ANIMATION DEBUG <span class="muted">(\` to hide)</span></div>
         <div class="ad-row"><span>state</span><b data-el="adState">—</b></div>
         <div class="ad-row"><span>move</span><b data-el="adMove">—</b></div>
+        <div class="ad-row"><span>posture</span><b data-el="adPosture">—</b></div>
         <div class="ad-row"><span>speed</span><b data-el="adSpeed">—</b></div>
         <div class="ad-row"><span>rate</span><b data-el="adRate">—</b></div>
         <div class="ad-row"><span>transition</span><b data-el="adTransition">—</b></div>
@@ -62,9 +65,16 @@ export class HUD {
   }
 
   /** Development overlay: active clips + weights, state, speed, transition. */
-  updateAnimDebug(info, moveState) {
+  updateAnimDebug(info, moveState, player = null) {
     if (this._t !== 0 || this.el.animDebug.classList.contains('hidden')) return; // same 80 ms throttle as update()
     this.el.adMove.textContent = moveState;
+    if (player) {
+      const flags = [];
+      if (player.standBlocked) flags.push('stand blocked');
+      if (player.standQueued) flags.push('stand queued');
+      if (player.slideForced) flags.push('forced');
+      this.el.adPosture.textContent = `${player.posture} h=${player.body.height.toFixed(2)}${flags.length ? ' · ' + flags.join(', ') : ''}`;
+    }
     if (!info) {
       this.el.adState.textContent = 'procedural fallback';
       return;
