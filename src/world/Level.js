@@ -1,8 +1,12 @@
 import * as THREE from 'three';
+import { buildCity } from './city/buildCity.js';
 
-// Sandbox parkour level built from boxes. Every block is tagged with a `type`
-// so later systems can query it (cover, slide-under, vault, ...).
-// Future Tripo environment GLBs can be registered with addStaticModel().
+// Level geometry. build() makes the Phase 7 graffiti city (START -> A urban parkour
+// district -> B skate park -> C multi-story boss structure -> END, see world/city/);
+// build({ layout: 'sandbox' }) makes the Phases 1-6 test courses (kept for testing,
+// open with ?level=sandbox). Every block is tagged with a `type` so later systems can
+// query it (cover, slide-under, vault, ...). Static models can be registered with
+// addStaticModel().
 
 const PALETTE = {
   ground: 0x8d939b,
@@ -68,7 +72,11 @@ export class Level {
     this.blocks = [];
     this.grid = makeGridTexture();
     this.grid.anisotropy = maxAnisotropy;
+    this.aniso = maxAnisotropy;
     this.materials = new Map();
+    this.layout = null;
+    /** Phase 7 route (checkpoints, zones, swing bars, end) — city layout only. */
+    this.route = null;
   }
 
   _material(type) {
@@ -144,7 +152,16 @@ export class Level {
     if (collider) this.collision.add(new THREE.Box3().setFromObject(object3d), { type, mesh: object3d });
   }
 
-  build() {
+  build({ layout = 'city' } = {}) {
+    this.layout = layout;
+    if (layout === 'sandbox') return this.buildSandbox();
+    this.route = buildCity(this, { aniso: this.aniso });
+    return this;
+  }
+
+  /** Phases 1-6 test courses. */
+  buildSandbox() {
+    this.layout = 'sandbox';
     const B = (o) => this.addBlock(o);
 
     // Ground (top surface at y = 0). Falling off the edge respawns the player.

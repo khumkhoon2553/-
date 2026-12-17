@@ -13,6 +13,7 @@ export const ACTIONS = {
   fire: ['Mouse0'], // hold: automatic fire
   reload: ['KeyR'],
   reset: ['Backspace'], // debug: respawn (moved from R, which reloads since Phase 6)
+  retry: ['Enter'], // boss encounter: retry after the player is defeated
   debug: ['Backquote'], // debug: toggle animation overlay
 };
 
@@ -27,6 +28,10 @@ export class Input {
     this.mouseDY = 0;
     this.wheel = 0;
     this.pointerLocked = false;
+    // Gameplay lock: while any block reason is set (player defeated, cutscene, menu),
+    // every action reads as released except the exempt ones.
+    this.blocks = new Set();
+    this.lockExempt = new Set(['retry', 'debug']);
     this._bind();
   }
 
@@ -66,6 +71,32 @@ export class Input {
     });
   }
 
+  /** Legacy single lock (boss encounter: player defeated). */
+  get locked() {
+    return this.blocks.size > 0;
+  }
+
+  set locked(v) {
+    this.block('defeated', v);
+  }
+
+  /** Add / remove a named block reason (cutscene, menu, defeated, ...). */
+  block(reason, on = true) {
+    if (on) this.blocks.add(reason);
+    else this.blocks.delete(reason);
+  }
+
+  /** Forget held keys / buttons and pending mouse motion (after menus / cutscenes). */
+  clear() {
+    this.down.clear();
+    this.pressed.clear();
+    this.mouseDX = this.mouseDY = this.wheel = 0;
+  }
+
+  exitPointerLock() {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+  }
+
   requestPointerLock() {
     try {
       const p = this.element.requestPointerLock?.();
@@ -76,10 +107,12 @@ export class Input {
   }
 
   isActionDown(action) {
+    if (this.locked && !this.lockExempt.has(action)) return false;
     return ACTIONS[action].some((c) => this.down.has(c));
   }
 
   wasActionPressed(action) {
+    if (this.locked && !this.lockExempt.has(action)) return false;
     return ACTIONS[action].some((c) => this.pressed.has(c));
   }
 

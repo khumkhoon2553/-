@@ -16,6 +16,7 @@ export const PlayerState = Object.freeze({
   VAULT: 'vault',
   MANTLE: 'mantle',
   CLIMB: 'climb', // running wall climb
+  SWING: 'swing', // Phase 7: bar swing
   // Cover (CoverController, Phase 5):
   COVER: 'cover',
   COVER_MOVE: 'cover_move',
@@ -92,12 +93,17 @@ export class PlayerController {
     this.respawn();
   }
 
+  /**
+   * Back to the spawn point: the level's current checkpoint if one is set
+   * (spawnPoint = { pos, facing }, Phase 7), otherwise CONFIG.player.spawn.
+   */
   respawn() {
     this.parkour?.cancel();
     this.cover?.cancel();
-    this.position.set(...this.cfg.spawn);
+    const sp = this.spawnPoint;
+    this.position.set(...(sp?.pos ?? this.cfg.spawn));
     this.velocity.set(0, 0, 0);
-    this.facing = this.cfg.spawnFacing;
+    this.facing = sp?.facing ?? this.cfg.spawnFacing;
     this.grounded = false;
     this.justJumped = false;
     this.landed = false;
@@ -113,6 +119,9 @@ export class PlayerController {
     this.slideForced = false;
     this.airTime = 0;
     this.landTimer = 0;
+    this.character.root.position.copy(this.position);
+    this.character.root.rotation.y = this.facing;
+    this.onRespawn?.();
   }
 
   /** Use the slide clip's real body height while dropping into the slide. */
@@ -447,7 +456,7 @@ export class PlayerController {
     this.landTimer = Math.max(0, this.landTimer - dt);
     const action = this.parkour?.action;
     if (action) {
-      this.state = { vault: PlayerState.VAULT, mantle: PlayerState.MANTLE, wallClimb: PlayerState.CLIMB }[action];
+      this.state = { vault: PlayerState.VAULT, mantle: PlayerState.MANTLE, wallClimb: PlayerState.CLIMB, swing: PlayerState.SWING }[action] ?? action;
       return;
     }
     if (this.cover?.active) {

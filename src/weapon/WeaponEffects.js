@@ -86,12 +86,14 @@ export class WeaponEffects {
     this.counts.tracers++;
   }
 
-  impact(point, normal) {
+  impact(point, normal, mark = true) {
     const s = this.sparks[this._si++ % this.sparks.length];
     s.position.copy(point).addScaledVector(normal, 0.03);
     s.scale.setScalar(0.18 + Math.random() * 0.08);
     s.visible = true;
     s.userData.t = this.cfg.impactTime;
+    this.counts.impacts++;
+    if (!mark) return; // moving targets (boss): spark only, no bullet-hole decal
     const d = this.decals[this._di++ % this.decals.length];
     d.position.copy(point).addScaledVector(normal, 0.004);
     d.lookAt(d.position.clone().add(normal));
@@ -99,7 +101,6 @@ export class WeaponEffects {
     d.visible = true;
     d.userData.t = this.cfg.decalTime;
     d.material.opacity = 1;
-    this.counts.impacts++;
   }
 
   update(dt) {

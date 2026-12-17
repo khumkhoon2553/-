@@ -48,11 +48,14 @@ export const TRAVERSAL_POOLS = {
   speedVault: { prefix: 'SpeedVault', kind: 'vault' },
   mantle: { prefix: 'Mantle', kind: 'mantle' },
   wallClimb: { prefix: 'RunningWallClimb', kind: 'wallClimb' },
+  // Phase 7: bar swing across a gap (designated swing bars only, see Level.swingBars).
+  swing: { prefix: 'Run And Swing', kind: 'swing' },
 };
 
 const KIND_BAKE = {
   vault: { faceForward: 'travel', groundAlign: 'ends' },
   wallClimb: { faceForward: 'travel' },
+  swing: { faceForward: 'travel' },
   mantle: {},
 };
 
@@ -180,9 +183,10 @@ function torsoCorrection(baked) {
  * onto the character rig.
  * Returns { clips: {key: bakedInfo}, errors: [{key, file, message}] }.
  */
-export async function loadAnimationLibrary(baseUrl, rig, { onProgress, loader = new FBXLoader(), files = [] } = {}) {
+export async function loadAnimationLibrary(baseUrl, rig, { onProgress, loader = new FBXLoader(), files = [], only = null } = {}) {
   const target = new TargetSkeleton(rig);
-  const entries = Object.entries({ ...CLIP_SPECS, ...traversalSpecs(files), ...coverSpecs(files) });
+  // `only`: bake just these clip keys (e.g. the boss rig needs a small subset).
+  const entries = Object.entries({ ...CLIP_SPECS, ...traversalSpecs(files), ...coverSpecs(files) }).filter(([k]) => !only || only.includes(k));
   const clips = {};
   const errors = [];
   let done = 0;

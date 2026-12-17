@@ -297,7 +297,7 @@ export class WeaponController {
     if (this._shotIndex % this.cfg.effects.tracerEvery === 1 || !hit) this.effects.tracer(muzzle, end);
     if (hit) {
       this.stats.hits++;
-      this.effects.impact(hit.point, hit.normal);
+      this.effects.impact(hit.point, hit.normal, !hit.item.noMark);
       hit.item.onHit?.({ ...hit, damage: s.damage, shot });
       this._emit('hit', { ...hit, damage: s.damage, shot });
     }

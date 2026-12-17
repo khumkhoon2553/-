@@ -265,9 +265,78 @@ function ledge(h, data, kind) {
   };
 }
 
+/**
+ * Swing ("Run And Swing"): run in, jump, catch an overhead bar with both hands, swing
+ * the legs through under it, let go and land on the far side at the take-off height.
+ * Root: smoothed hips XZ, y = 0 (the arc stays in the pose, as for vaults).
+ * meta:
+ *   grip      both hands on the bar (clip space, mean over the hang) — the anchor
+ *   takeoff   last frame the feet touch the floor before the hang
+ *   catchT    first frame of the hang (hands on the bar)
+ *   release   last frame of the hang
+ *   landing   first frame the feet touch the floor again
+ *   gapStart / gapEnd  clip z range the feet are off the floor (no floor allowed
+ *             above the take-off height in between: validated per frame)
+ */
+function swing(h, data) {
+  const { n, J, sole, handMid } = h;
+  const handSpeed = (f) => handMid(Math.min(n - 1, f + 1)).distanceTo(handMid(f)) * FPS;
+  // Hang = longest run of frames with both hands above the standing head and (almost) still.
+  const head = data.topHeights[0];
+  const hang = longestRun(n - 1, (f) => handMid(f).y > head && handSpeed(f) < 0.9);
+  if (!hang || hang[1] - hang[0] < 6) throw new Error('swing clip: no hang on a bar found');
+  const pts = [];
+  for (let f = hang[0]; f <= hang[1]; f++) pts.push(handMid(f));
+  const grip = pts.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / pts.length);
+  grip.y = Math.max(...pts.map((p) => p.y)); // bar top: the highest the hands sit on it
+  let takeoff = hang[0];
+  while (takeoff > 0 && sole(takeoff) > CONTACT + 0.02) takeoff--;
+  let landing = hang[1];
+  while (landing < n - 1 && sole(landing) > CONTACT + 0.02) landing++;
+  const root = [];
+  for (let f = 0; f < n; f++) root.push(new THREE.Vector3(h.hipsX[f], 0, h.hipsZ[f]));
+  const speed = (f) => (root[Math.min(n - 1, f + 1)].z - root[f].z) * FPS;
+  const pre = [];
+  for (let f = Math.max(0, takeoff - 10); f < Math.max(1, takeoff - 1); f++) pre.push(speed(f));
+  const approachSpeed = pre.sort((a, b) => a - b)[Math.floor(pre.length / 2)] || speed(0);
+  let start = 0;
+  while (start < takeoff - 6 && speed(start) < 0.75 * approachSpeed) start++;
+  const tops = data.topHeights;
+  let upright = landing;
+  while (upright < n - 1 && tops[upright] < 1.5) upright++;
+  const end = Math.min(n - 1, Math.max(landing + 6, upright + 3));
+  const exitSpeed = (root[end].z - root[Math.max(0, end - 5)].z) * (FPS / 5);
+  const footZ = (f) => Math.min(...FEET.filter((b) => data.joints[b]).map((b) => J(b, f).z));
+  const footZmax = (f) => Math.max(...FEET.filter((b) => data.joints[b]).map((b) => J(b, f).z));
+  // Lowest body point while hanging (how far below the bar the swing reaches).
+  let lowest = Infinity;
+  for (let f = hang[0]; f <= hang[1]; f++) lowest = Math.min(lowest, sole(f));
+  return {
+    root,
+    meta: {
+      kind: 'swing',
+      start: start / FPS,
+      end: end / FPS,
+      takeoff: takeoff / FPS,
+      catchT: hang[0] / FPS,
+      release: hang[1] / FPS,
+      landing: landing / FPS,
+      grip: { x: grip.x, y: grip.y, z: grip.z },
+      gapStart: footZmax(takeoff),
+      gapEnd: footZ(landing),
+      lowest,
+      approachSpeed,
+      exitSpeed,
+      startRootZ: root[start].z,
+      sole: Array.from({ length: n }, (_, f) => sole(f)),
+    },
+  };
+}
+
 /** extractRoot callback for bakeClip: { root, meta } for a traversal clip of `kind`. */
 export function analyzeTraversal(kind, data) {
   const h = makeHelpers(data);
   if (kind === 'vault') return vault(h, data);
+  if (kind === 'swing') return swing(h, data);
   return ledge(h, data, kind);
 }

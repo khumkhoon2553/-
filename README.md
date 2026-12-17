@@ -1,8 +1,8 @@
-# Parkour Prototype — Phase 6 (UZI weapon)
+# Graffiti Rush — parkour prototype (Phase 7 city + final boss + menus, audio, cutscenes)
 
 The Phase 4 wall run and wall jump were removed after Phase 5; traversal is vault, mantle and running wall climb.
 
-Third-person parkour sandbox built with **Three.js** and **Vite**, running in the browser over WebGL.
+Third-person parkour game built with **Three.js** and **Vite**, running in the browser over WebGL. The default level is the Phase 7 graffiti city (START → A → B → C → END). The old test sandbox is still available at `?level=sandbox` (for example `http://localhost:5173/?level=sandbox`).
 
 ## Run locally
 
@@ -13,7 +13,7 @@ npm run build      # production build -> dist/
 npm run preview    # serve dist/ locally
 ```
 
-Click the game to capture the mouse. Press Esc to release it.
+The game opens on the **main menu**. PLAY runs the opening cutscene, then starts Section A. LEVEL SELECT starts at any section. Click the game to capture the mouse. Esc releases it and pauses. `?flow=off` skips the menus, music and cutscenes and starts straight in gameplay (development).
 
 | Key | Action |
 | --- | --- |
@@ -22,7 +22,7 @@ Click the game to capture the mouse. Press Esc to release it.
 | Mouse / Wheel | Look around / zoom |
 | C | Crouch (toggle). Standing up needs headroom; if blocked, the stand is queued and happens once clear |
 | Shift + C | Slide, while sprinting at 5.3 m/s or more (otherwise it crouches) |
-| Hold Space while moving | Hold-to-traverse. There is no standalone jump; nothing triggers from a standstill or without Space. The obstacle ahead picks the action: 0.45–1.1 m: vault. Ledges 0.95–1.65 m: mantle. Walls 1.65–2.45 m: running wall climb |
+| Hold Space while moving | Hold-to-traverse. There is no standalone jump; nothing triggers from a standstill or without Space. The obstacle ahead picks the action: 0.45–1.1 m: vault. Ledges 0.95–1.65 m: mantle. Walls 1.65–2.45 m: running wall climb. Designated swing bars (city only): run at the bar and hold Space to swing across the gap |
 | F | Take cover at a nearby valid surface (never automatic) / leave cover |
 | In cover: A / D | Move along the cover (screen left / right); stops at edges |
 | In cover: W at an edge | Take the transition shown: dash to the next cover across a gap, go round an outer corner, or turn into an inner corner |
@@ -30,8 +30,84 @@ Click the game to capture the mouse. Press Esc to release it.
 | Hold RMB | Aim over the right shoulder (closer camera, narrower view, crosshair). Walk speed, no sprint. In cover: aim over low cover, or step out at a high-cover edge |
 | LMB (hold) | Fire, automatic while held. Without RMB it fires from the hip (gun raised, body turns to the aim) |
 | R | Reload |
-| Backspace | Respawn (debug; moved from R in Phase 6) |
-| ` (backquote) | Toggle the animation debug panel |
+| Backspace | Back to the current checkpoint (city) / respawn (sandbox) |
+| Esc | Pause (Resume / Settings / Restart / Main menu). Inside menus: back. During a cutscene: skip |
+| Enter / Space | Skip a cutscene (or click SKIP) |
+| Enter | Retry the boss after being defeated (`?flow=off` only; otherwise the defeat screen) |
+| ` (backquote) | Toggle the developer panels (controls help, speed, animation debug) |
+
+## Graffiti City level (Phase 7)
+
+One continuous route, about 230 m long, with ordered checkpoints (forward-only). Falling into a street or gap outside the route's ground zones respawns you at the last checkpoint.
+
+- **START**: a courtyard (z = 4…14). The START neon sign is over the alley entrance.
+- **Section A, Urban Parkour District**: a linear route held in by buildings, fences and parapets.
+  - Alley: vault a jersey barrier and pallets, mantle a 1.35 m brick wall, crouch under a duct.
+  - Yard: mantle a dumpster and then a container, then wall-climb onto the garage roof.
+  - Roofs: vault a roof duct, cross a plank, mantle onto a higher roof, then **swing bar 1** across a 1.8 m gap.
+  - Viaduct: mantle onto the viaduct deck, vault a trolley, mantle the equipment housing, drop to the last roof.
+  - Last roof: vault a pipe bundle, then **swing bar 2** onto the skate-park terrace.
+- **Section B, Skate Park Arena**: an open walled park with a bowl, a half-pipe, quarter-pipes, rails, a raised stand, containers and banks.
+  - The curved parts are visual; their walkable or climbable parts are boxes.
+  - Low cover: barriers, manual pads, the bowl rim. High cover: utility boxes, columns, containers.
+  - The gate barrier at the far end (vault) leads to C.
+- **Section C, Multi-Story Structure**: a four-floor concrete frame (floors at 4 / 8 / 12 / 16 m) around an open central void.
+  - Each floor has stairs. Parkour alternatives: a double wall climb onto L1, mantle chains (L0→L1, L1→L2, L2→L3), and an I-beam with a suspended platform across the void at L2.
+  - Steel frame, scaffolding and a crane are decoration. END is a platform on the roof strip.
+
+Swing bars: the `Run And Swing.fbx` clip is baked onto the rig like the other traversal clips. While hanging, the hands are pinned procedurally to the bar.
+- A swing starts only on a designated bar: approach within about 45° of square, at least 2 m/s, holding Space.
+- The landing must be valid; otherwise there is no swing and you drop into the gap (respawn).
+- Design rule: gap up to 2.0 m, bar 0.6 m past the take-off edge and 1.75 m above it.
+
+Visuals: procedural canvas textures (concrete, brick, facades, asphalt, metal, wood, chain-link), plus graffiti, poster and neon atlases. All words are invented; there are no real brands or logos.
+- Toon materials with ink outlines.
+- Geometry is merged per section and material (about 60 meshes, 38k triangles); the backdrop has no colliders.
+- One shadow-casting sun plus a hemisphere light. Sky and fog are lavender.
+
+## Menus, HUD, audio and cutscenes
+
+- **Main menu** (artwork `assets/UI/MENU.jpg`): PLAY, LEVEL SELECT, SETTINGS, CREDITS. There is no EXIT button, because a browser tab can't close itself.
+- **Level select:** five level cards. Only **Level 1 (Graffiti City)** is playable; Levels 2–5 are locked (greyed out, lock icon, no action). SELECT on Level 1 opens the **zone screen**, which shows Level 1's three zones and their progress: Zone 1 Urban Parkour District → Zone 2 Skate Park Arena → Zone 3 Multi-Story Boss Arena. Zones can't be picked: START LEVEL 1 always begins at Zone 1, and later zones are reached by playing through (the existing forward-only checkpoints). Level complete = boss defeated.
+- **HUD:**
+  - player HP bar with numbers, damage flash, shake and a low-health pulse at 30 % or less;
+  - UZI ammo (magazine / reserve), reload bar and status, from the existing weapon;
+  - crosshair while aiming or hip-firing;
+  - objective (top left), location (top centre);
+  - boss bar with portrait, name, HP numbers, a trailing damage "chip" and a DEFEATED state, shown only during the encounter.
+  - The portraits are cropped from `assets/UI/HPBAR.jpg` and `BOSSHPBAR.jpg`.
+- **Pause** (Esc, or losing the mouse capture): RESUME, SETTINGS, RESTART (the current run's section), MAIN MENU. Gameplay is frozen while paused.
+- **Settings** (saved in localStorage): Master / Music / SFX volume, mouse sensitivity (0.25–3×), graphics quality. Quality levels:
+  - Low: 0.75× resolution, no shadows;
+  - Medium: 1×, 1024 px shadows;
+  - High: up to 2×, 2048 px shadows.
+- **Victory / Defeat screens** (victory backdrop `assets/UI/ENDGAME.jpg`): run time, start section, checkpoints reached, respawns, boss attempts, boss fight time, boss HP left (defeat only), damage dealt / taken, shots fired, boss hits (head) and accuracy against the boss. Defeat RESTART retries the fight from the arena entrance; victory RESTART replays the run's section.
+- **Sound effects:** the UZI and boss gunfire use the recordings `assets/MUSIC/playergunsound.mp3` and `BOSSgunsound.mp3` (one short faded slice per round, with voice limits and a compressor on the SFX bus). The rest are synthesized with Web Audio: reload, empty click, aim in / out, footsteps (cadence follows speed), landing, vault / mantle / wall climb / swing / slide, UI clicks and transitions, damage, boss warnings (laser track, lock beeps, slam rumble), boss shots, slam impact, boss hit / defeat, victory and defeat jingles. Each sound has a voice limit and a retrigger gap, so automatic fire never stacks up. All of them go through the SFX volume.
+- **Music** (Web Audio; starts on the first click or key): `assets/MUSIC/SONGLOOP.mp3` for the menus and gameplay, `SONGBOSSLOOP.mp3` from the boss intro until victory or defeat. Tracks crossfade, and only one track plays at a time. Master / Music / SFX buses. There are no SFX files, so the UI clicks, shots, hits and hurt sounds are tiny synthesized placeholders.
+- **Cutscenes** (in-engine camera moves, letterbox, captions, SKIP):
+  - **Opening:** skyline, rooftops, elevated railway, construction site, then a hand-off onto the gameplay camera at A0.
+  - **Boss intro** (first attempt of a run): plays while the boss rises. The player is locked and the boss can't be damaged. Shows the name card, then hands back to the camera facing the boss. The boss AI starts when the cutscene ends or is skipped, exactly once. Retries skip the cutscene.
+
+## Final boss (Section C arena)
+
+The boss kneels at the back of the arena. It wakes when you step onto the arena floor under the open void.
+- **Intro:** it rises and the boss banner shows. It can't be damaged during the intro.
+- **Ranged burst:** a red laser tracks you, then **locks and blinks** for 0.5 s. Then it fires a burst along that line. To evade, keep moving sideways or put cover between you and the boss.
+- **Slam:** only when you are close. A red ring on the floor fills up over 1.2 s, then a shockwave hits everything inside it. To evade, leave the ring.
+- **Attacks (final polish):** fast snap burst (short laser, 3 shots), normal burst, heavy burst (long, from half health), area slam (ring) and a short-range stomp (small ring, quick wind-up). The boss picks among the attacks that are valid at the current range at random (weighted), and never uses the same one three times in a row. It circles you instead of standing idle, and gets faster with shorter recoveries below 50 % and 25 % health. Bursts are longer and the aim keeps chasing you (up to 26°/s) while the boss walks forward, so sprint sideways or use cover. **Roar:** a 2.4 s charge (red glow, 9 m red ring, rising roar, "ROAR!" warning), then a 40-damage blast on anyone inside the ring who the boss can see. Get out of the ring, or put a wall or cover between you. Every attack still has a laser or ring warning.
+- **Rules:** each attack can damage you once. The boss recovers briefly after every attack, and is staggered if it takes enough damage quickly. Below half health it telegraphs faster and fires longer bursts.
+- **Damaging it:** UZI shots hit its body (head ×1.5). Walls and cover in between block them.
+- **Health and ammo:** the boss has 450 HP; you have 100 HP. Ammo is refilled when the fight starts, and there are two green ammo stations on the arena floor (+64, 12 s cooldown).
+- **Defeated:** the defeat screen appears. RESTART retries the encounter at the arena entrance. With `?flow=off`: press Enter, or wait 6 s.
+- **Victory:** the boss kneels and topples, and its gun drops. The encounter is marked complete.
+
+For the final UI, `game.bossEncounter` exposes:
+- `getState()`: `{ state, completed, time, attempts, boss: { hp, max, state, … }, player: { hp, max, alive } }`;
+- `on(type, fn)` for `state`, `start`, `combat`, `bossDamaged`, `playerDamaged`, `playerDefeated`, `restart`, `victory` and `ammo`.
+
+All tuning values are in `src/boss/bossConfig.js`.
+
+The boss gun model (`ENIMYBOSSGUN.glb`) is very heavy: 2.5 M triangles, 188 MB. It streams in the background after the game starts, and it doesn't cast shadows. `?bossgun=off` skips it, and the shots then come from the hand.
 
 ## Weapon (Phase 6)
 
@@ -69,6 +145,12 @@ src/
   core/config.js          all tuning values (movement, camera, physics)
   core/Input.js           action-based keyboard/mouse input + pointer lock
   core/Game.js            renderer, scene, lights, main loop, system wiring
+  core/GameFlow.js        menu / cutscene / playing / paused / summary modes, runs, run stats
+  audio/AudioManager.js   Web Audio buses, looping music with crossfades, placeholder SFX
+  ui/Menus.js             main menu, level select, settings, credits, pause, victory / defeat
+  ui/Settings.js          volumes, sensitivity, graphics quality (localStorage)
+  cinematics/CutscenePlayer.js  camera-shot cutscenes with captions, skip, hand-off to gameplay
+  cinematics/shots.js     opening and boss intro shot lists
   assets/AssetLoader.js   GLTF loading with progress (DRACO/KTX2 hook point)
   character/Rig.js        Mixamo-named bone map, rest pose, rig-space rotations
   character/CharacterModel.js  load + auto-orient/scale/center, fallback mannequin
@@ -90,7 +172,18 @@ src/
   character/PlayerController.js    momentum movement, state machine, traversal hand-off
   camera/ThirdPersonCamera.js      over-the-shoulder follow cam with wall collision
   world/CollisionWorld.js AABB kinematic collision (step-up, ground snap)
-  world/Level.js          sandbox course; blocks tagged by type
+  world/Level.js          level entry: city (default) or the sandbox course (?level=sandbox)
+  world/LevelProgress.js  checkpoints, out-of-bounds respawn, END
+  boss/bossConfig.js      boss tuning (health, attacks, telegraph times, arena trigger / leash)
+  boss/Boss.js            boss state machine, movement, attacks, hitboxes, damage
+  boss/BossAnimator.js    baked Mixamo clips on the boss rig + procedural aim / two-hand gun hold / flinch / topple
+  boss/BossFX.js          laser sight, slam ring, shockwave, tracers
+  boss/BossEncounter.js   encounter flow (trigger, intro, victory, player defeat / retry), ammo stations, state API
+  combat/PlayerHealth.js  player health, one hit per attack, short invulnerability
+  world/city/CityTextures.js   procedural canvas textures + graffiti / poster / neon atlases
+  world/city/CityKit.js        batched geometry builder (boxes, walls, stairs, decals, props) + camera ray target
+  world/city/SectionA.js / SectionB.js / SectionC.js / Backdrop.js   the level sections
+  world/city/buildCity.js      builds the sections, returns the route (checkpoints, zones, swing bars, END)
   ui/HUD.js               loading screen, click-to-play, controls, speed/state, crosshair + ammo
 ```
 
@@ -279,6 +372,9 @@ On the Phase 1 main route, Space near the 0.9 m block vaults it and Space near t
 
 ## Known limitations
 
+- City: the half-pipe, bowl and quarter-pipes can't be ridden. Their curved surfaces are visual, and the walkable or climbable parts are boxes.
+- The swing has one clip, at one bar height (about 1.75 m above the take-off floor; it adapts to bar heights of −0.25 / +0.35 m and landings of −0.8 / +0.25 m).
+- Headless browser testing ran on SwiftShader (software rendering, about 2–3 FPS), so real-GPU frame rate was not measured.
 - Collision uses axis-aligned boxes only, so there are no ramps or rotated geometry yet.
 - No start or stop clips. Starting from idle and stopping from a sprint (about 0.3–0.4 s each) are crossfades, and the feet slide noticeably during them. Steady run and sprint drift by only 1.5–2.5%. Fix: add Mixamo "Run To Stop" and "Start Walking"/"Start Running" clips.
 - No turn or strafe clips. The character always faces its movement direction, with a lean into turns. A sharp 180° reversal skids, then turns, with no turn animation.

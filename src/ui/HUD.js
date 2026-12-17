@@ -9,31 +9,26 @@ export class HUD {
         <div class="bar"><div class="bar-fill" data-el="bar"></div></div>
         <div class="loading-text" data-el="loadingText">Character model…</div>
       </div>
-      <div class="start hidden" data-el="start">
-        <div class="start-panel">
-          <div class="start-title">PARKOUR PROTOTYPE</div>
-          <div class="start-sub">Phase 6 · Weapon</div>
-          <div class="start-cta">Click to play</div>
-          <div class="start-hint">Mouse look · Esc releases the mouse</div>
-        </div>
-      </div>
-      <div class="panel help">
+      <div class="capture hidden" data-el="start"><span>Click to capture the mouse</span></div>
+      <div class="game-hud" data-el="gameHud">
+      <div class="objective" data-el="objective"><small>OBJECTIVE</small><span data-el="objText"></span></div>
+      <div class="panel help dev hidden">
         <div><b>WASD</b> move</div>
         <div><b>Shift</b> sprint</div>
         <div><b>C</b> crouch (toggle)</div>
         <div><b>Shift+C</b> slide (while sprinting)</div>
-        <div><b>Hold Space</b> while running: vault · mantle · wall climb</div>
+        <div><b>Hold Space</b> while running: vault · mantle · wall climb · swing bars</div>
         <div><b>F</b> cover · <b>A/D</b> along · <b>W</b> at edge: next cover / corner · <b>S</b>/<b>F</b> leave</div>
         <div><b>RMB</b> aim · <b>LMB</b> fire (hold: auto) · <b>R</b> reload</div>
         <div><b>Mouse</b> look · <b>Wheel</b> zoom</div>
-        <div><b>Backspace</b> respawn</div>
+        <div><b>Backspace</b> back to checkpoint</div>
       </div>
-      <div class="panel stats">
+      <div class="panel stats dev hidden">
         <div class="speed"><span data-el="speed">0.0</span><small> m/s</small></div>
         <div class="speedbar"><div data-el="speedFill"></div></div>
         <div class="state" data-el="state">idle</div>
       </div>
-      <div class="panel animdebug" data-el="animDebug">
+      <div class="panel animdebug dev hidden" data-el="animDebug">
         <div class="ad-title">ANIMATION DEBUG <span class="muted">(\` to hide)</span></div>
         <div class="ad-row"><span>state</span><b data-el="adState">—</b></div>
         <div class="ad-row"><span>move</span><b data-el="adMove">—</b></div>
@@ -55,8 +50,29 @@ export class HUD {
         <div class="speedbar reloadbar"><div data-el="reloadFill"></div></div>
         <div class="state" data-el="weaponState">UZI</div>
       </div>
+      <div class="location" data-el="location"><b data-el="locSection"></b><span data-el="locName"></span></div>
+      <div class="banner hidden" data-el="banner"><div class="banner-title" data-el="bannerTitle"></div><div class="banner-sub" data-el="bannerSub"></div></div>
+      <div class="toast hidden" data-el="toast"></div>
       <div class="warning hidden" data-el="warning"></div>
       <div class="prompt hidden" data-el="prompt"></div>
+      <div class="bossbar hidden" data-el="bossBar">
+        <div class="boss-portrait"></div>
+        <div class="bossbar-body">
+          <div class="bossbar-name"><span data-el="bossName"></span><em data-el="bossTag"></em></div>
+          <div class="bossbar-track"><div class="chip" data-el="bossChip"></div><div class="fill" data-el="bossFill"></div><div class="segs"></div></div>
+          <div class="bossbar-hp" data-el="bossHp"></div>
+        </div>
+      </div>
+      <div class="hpbar hidden" data-el="hpBar">
+        <div class="hp-portrait"></div>
+        <div class="hp-body">
+          <div class="hp-label">HP <b data-el="hpText"></b></div>
+          <div class="hpbar-track"><div class="chip" data-el="hpChip"></div><div class="fill" data-el="hpFill"></div><div class="segs"></div></div>
+        </div>
+      </div>
+      <div class="lowhp" data-el="lowHp"></div>
+      <div class="hurt" data-el="hurt"></div>
+      </div>
     `;
     container.appendChild(this.root);
     this.el = {};
@@ -74,13 +90,46 @@ export class HUD {
     this.el.loadingText.textContent = label;
   }
 
+  /** Backquote: developer panels (controls help, speed, animation debug). */
   toggleDebug() {
-    this.el.animDebug.classList.toggle('hidden');
+    this.devOn = !this.devOn;
+    this.root.querySelectorAll('.dev').forEach((n) => n.classList.toggle('hidden', !this.devOn));
+  }
+
+  /** Whole gameplay HUD (hidden in menus / cutscenes). */
+  setGameplayVisible(on) {
+    this.el.gameHud.classList.toggle('hidden', !on);
+    if (!on) {
+      this.el.banner.classList.add('hidden');
+      this.el.toast.classList.add('hidden');
+    }
+  }
+
+  /** Clear transient messages (new run). */
+  clearMessages() {
+    this._bannerT = this._toastT = 0;
+    this._hurt = 0;
+    this.el.hurt.style.opacity = '0';
+    this.el.banner.classList.add('hidden');
+    this.el.toast.classList.add('hidden');
+    this.setPrompt(null);
+  }
+
+  setObjective(text) {
+    if (text === this._obj) return;
+    this._obj = text;
+    this.el.objText.textContent = text ?? '';
+    this.el.objective.classList.toggle('hidden', !text);
+    if (text) {
+      this.el.objective.classList.remove('flash');
+      void this.el.objective.offsetWidth; // restart the CSS animation
+      this.el.objective.classList.add('flash');
+    }
   }
 
   /** Development overlay: active clips + weights, state, speed, transition. */
   updateAnimDebug(info, moveState, player = null, parkour = null, cover = null, weapon = null) {
-    if (this._t !== 0 || this.el.animDebug.classList.contains('hidden')) return; // same 80 ms throttle as update()
+    if (!this.devOn || this._t !== 0) return; // same 80 ms throttle as update()
     this.el.adMove.textContent = moveState;
     if (player) {
       const flags = [];
@@ -118,12 +167,13 @@ export class HUD {
     this.el.loading.classList.add('hidden');
   }
 
-  onStartClick(fn) {
-    this.el.start.addEventListener('click', fn);
+  /** Small "click to capture the mouse" hint (gameplay without pointer lock). */
+  setCaptureHint(show) {
+    this.el.start.classList.toggle('hidden', !show);
   }
 
   setPointerLocked(locked) {
-    this.el.start.classList.toggle('hidden', locked);
+    this.setCaptureHint(!locked);
   }
 
   warn(msg) {
@@ -131,7 +181,86 @@ export class HUD {
     this.el.warning.classList.remove('hidden');
   }
 
-  /** Context prompt (cover hints), bottom centre. null hides it. */
+  /** Phase 7: current section + checkpoint (top centre). */
+  setLocation(section, name) {
+    this.el.locSection.textContent = section ?? '';
+    this.el.locName.textContent = name ? ` · ${name}` : '';
+  }
+
+  /** Short message (checkpoint, out of bounds), fades after `time` s. */
+  toast(text, time = 2.2) {
+    this.el.toast.textContent = text;
+    this.el.toast.classList.remove('hidden');
+    this._toastT = time;
+  }
+
+  /** Big centre banner (new section, END). */
+  banner(title, sub = '', time = 3) {
+    this.el.bannerTitle.textContent = title;
+    this.el.bannerSub.textContent = sub;
+    this.el.banner.classList.remove('hidden');
+    this._bannerT = time;
+  }
+
+  /**
+   * Bar fill + trailing "chip" (shows the damage just taken, then catches up). Healing /
+   * resets jump the chip up instantly.
+   */
+  _bar(fill, chip, f, key) {
+    const prev = this[key];
+    if (prev === f) return;
+    this[key] = f;
+    const w = `${(100 * Math.max(0, f)).toFixed(2)}%`;
+    fill.style.width = w;
+    chip.style.transition = prev === undefined || f > prev ? 'none' : '';
+    chip.style.width = w;
+  }
+
+  /** Boss health bar (top centre); name null hides it. */
+  setBossHealth(name, hp, max, tag = '') {
+    this.el.bossBar.classList.toggle('hidden', !name);
+    if (!name) return;
+    if (this.el.bossName.textContent !== name) this.el.bossName.textContent = name;
+    if (this.el.bossTag.textContent !== tag) this.el.bossTag.textContent = tag;
+    this._bar(this.el.bossFill, this.el.bossChip, hp / max, '_bossF');
+    const txt = hp <= 0 ? 'DEFEATED' : `${Math.ceil(hp)} / ${max} HP`;
+    if (this.el.bossHp.textContent !== txt) this.el.bossHp.textContent = txt;
+    this.el.bossBar.classList.toggle('defeated', hp <= 0);
+  }
+
+  /** Player health (bottom left); hp null hides it. Low health (<= 30%) pulses. */
+  setPlayerHealth(hp, max) {
+    this.el.hpBar.classList.toggle('hidden', hp === null);
+    if (hp === null) {
+      this.el.lowHp.classList.remove('on');
+      return;
+    }
+    this._bar(this.el.hpFill, this.el.hpChip, hp / max, '_hpF');
+    const txt = `${Math.max(0, Math.ceil(hp))} / ${max}`;
+    if (this.el.hpText.textContent !== txt) this.el.hpText.textContent = txt;
+    const low = hp > 0 && hp <= max * 0.3;
+    this.el.hpBar.classList.toggle('low', low);
+    this.el.lowHp.classList.toggle('on', low);
+  }
+
+  /** Damage feedback: red screen-edge flash. */
+  hurt() {
+    this._hurt = 1;
+    this.el.hpBar.classList.remove('hit');
+    void this.el.hpBar.offsetWidth;
+    this.el.hpBar.classList.add('hit');
+  }
+
+  tick(dt) {
+    if (this._hurt > 0) {
+      this._hurt = Math.max(0, this._hurt - dt * 2.2);
+      this.el.hurt.style.opacity = this._hurt.toFixed(3);
+    }
+    if (this._toastT > 0 && (this._toastT -= dt) <= 0) this.el.toast.classList.add('hidden');
+    if (this._bannerT > 0 && (this._bannerT -= dt) <= 0) this.el.banner.classList.add('hidden');
+  }
+
+  /** Context prompt (cover / swing hints), bottom centre. null hides it. */
   setPrompt(text) {
     if (text === this._prompt) return;
     this._prompt = text;
@@ -168,6 +297,7 @@ export class HUD {
   }
 
   update(dt, player, maxSpeed) {
+    if (!this.devOn) return;
     this._t += dt;
     if (this._t < 0.08) return;
     this._t = 0;

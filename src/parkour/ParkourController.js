@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { clamp } from '../utils/math.js';
 import { ObstacleProbe } from './ObstacleProbe.js';
 
-// Context-sensitive traversal (hold Space while moving): vaults, mantles and the
-// running wall climb.
+// Context-sensitive traversal (hold Space while moving): vaults, mantles, the
+// running wall climb and (Phase 7) bar swings at the level's designated swing bars.
 //
 // Each action is a Segment: a traversal clip's extracted root motion, mapped into the
 // world and warped to the detected obstacle:
@@ -11,6 +11,8 @@ import { ObstacleProbe } from './ObstacleProbe.js';
 //              raised/lowered by the height difference (smooth bump), landing ramp
 //   mantle     anchored rigidly to the ledge edge (hands on the edge)
 //   wall climb approach scaled to reach the wall, then anchored to the ledge
+//   swing      anchored to the bar (hands pinned to it while hanging), take-off and
+//              landing floors measured and blended in while airborne
 // Before a segment starts it is validated: every traced joint, every frame, must stay
 // out of the level geometry, planted feet must be on a floor, and the end pose must
 // fit. Clips come from per-action pools in random order (no immediate repeat); the
@@ -53,8 +55,19 @@ export const PARKOUR = {
   exitCarry: 0.75, // mantle / wall climb leave with this share of the entry speed (capped at run)
   minWidth: 0.3, // free top surface each side of the crossing line
   vaultMinWidth: 0.15, // posts / wall ends: the hand and body are checked per clip
-  fade: { vault: 0.15, mantle: 0.12, wallClimb: 0.15 },
-  exitFade: { vault: 0.25, mantle: 0.22, wallClimb: 0.25 },
+  fade: { vault: 0.15, mantle: 0.12, wallClimb: 0.15, swing: 0.2 },
+  exitFade: { vault: 0.25, mantle: 0.22, wallClimb: 0.25, swing: 0.25 },
+  // Phase 7 swing bars: run at a bar (roughly square to it) with Space held.
+  swing: {
+    minSpeed: 2.0,
+    maxAngle: 0.7, // input direction vs. the bar's normal: |cos| >= this
+    endMargin: 0.45, // hands stay this far inside the bar's ends
+    barHeight: [-0.25, 0.35], // bar above the take-off floor vs. the clip's grip height
+    landing: [-0.8, 0.25], // landing floor vs. take-off floor
+    approachRate: [1.0, 1.7], // run-in playback (speed matched)
+    swingRate: 1.1, // hang / release / landing playback
+    hint: 7, // m: "hold Space" prompt range
+  },
 };
 
 const _a = new THREE.Vector3();
@@ -107,6 +120,7 @@ class Segment {
     this.elapsed = 0;
     this.entry = new THREE.Vector3();
     this.vert ??= () => 0;
+    this.fwdAdj ??= () => 0;
   }
 
   get meta() {
@@ -124,7 +138,7 @@ class Segment {
   toWorld(p, rootC, t, out) {
     out.copy(this.origin)
       .addScaledVector(this.side, rootC.x - this.xRef + (p.x - rootC.x))
-      .addScaledVector(this.fwd, this.F(rootC.z) + (p.z - rootC.z));
+      .addScaledVector(this.fwd, this.F(rootC.z) + (p.z - rootC.z) + this.fwdAdj(t));
     out.y = this.origin.y + rootC.y + this.vert(t) + (p.y - rootC.y);
     return out;
   }
@@ -167,7 +181,8 @@ export class ParkourController {
     this.rng = rng;
     this.player = null;
     this.segment = null;
-    this.action = null; // 'vault' | 'mantle' | 'wallClimb'
+    this.action = null; // 'vault' | 'mantle' | 'wallClimb' | 'swing'
+    this.swingBars = []; // Phase 7: designated bars (setSwingBars)
     this.pending = null; // vault pre-selection for the obstacle ahead
     this._slots = new WeakMap(); // clip -> obstacle key -> free slot
     this.cooldown = 0; // seconds before the next action may start (no re-trigger loops)
@@ -183,6 +198,51 @@ export class ParkourController {
 
   attach(player) {
     this.player = player;
+  }
+
+  /**
+   * Phase 7: register swing bars. Each bar: { a, b } (THREE.Vector3 ends at the bar
+   * top the hands grip, same height). Only these bars can be swung on.
+   */
+  setSwingBars(bars = []) {
+    this.swingBars = bars.map((bar) => {
+      const axis = bar.b.clone().sub(bar.a).setY(0);
+      const len = axis.length();
+      axis.divideScalar(len);
+      return {
+        ...bar,
+        center: bar.a.clone().add(bar.b).multiplyScalar(0.5),
+        axis,
+        normal: new THREE.Vector3(axis.z, 0, -axis.x),
+        half: len / 2,
+        y: Math.max(bar.a.y, bar.b.y),
+      };
+    });
+  }
+
+  /** Swing bar ahead in prompt range (for the HUD), or null. */
+  swingHint(dir) {
+    const p = this.player;
+    if (!p || this.segment || !p.grounded || !this.pools.has('swing')) return null;
+    for (const bar of this.swingBars) if (this._barGeom(bar, p.position, dir, PARKOUR.swing.hint)) return bar;
+    return null;
+  }
+
+  /** Bar relative to a player at pos moving along dir: { fwd, dist, lateral, dH } or null. */
+  _barGeom(bar, pos, dir, maxDist) {
+    const S = PARKOUR.swing;
+    const dn = dir.x * bar.normal.x + dir.z * bar.normal.z;
+    if (Math.abs(dn) < S.maxAngle) return null;
+    const fwd = bar.normal.clone().multiplyScalar(Math.sign(dn));
+    const rx = bar.center.x - pos.x;
+    const rz = bar.center.z - pos.z;
+    const dist = rx * fwd.x + rz * fwd.z;
+    if (dist < 0.2 || dist > maxDist) return null;
+    const lateral = -(rx * bar.axis.x + rz * bar.axis.z);
+    if (Math.abs(lateral) > bar.half - S.endMargin) return null;
+    const dH = bar.y - pos.y;
+    if (dH < 1.2 || dH > 2.4) return null;
+    return { fwd, dist, lateral, dH };
   }
 
   cancel() {
@@ -224,6 +284,11 @@ export class ParkourController {
     if (p.posture !== 'stand' || !ctx.spaceHeld || !ctx.hasInput || this.cooldown > 0) {
       this.pending = null;
       return false;
+    }
+    // Phase 7: a swing bar ahead takes priority (its gap has no other way across).
+    if (p.grounded && this.swingBars.length && this.pools.has('swing')) {
+      const r = this._trySwing(ctx);
+      if (r !== null) return r;
     }
     if (!p.grounded) {
       // Airborne (falling off a ledge): mantle a ledge in reach.
@@ -566,6 +631,138 @@ export class ParkourController {
     return false;
   }
 
+  // ---------------------------------------------------------------------------
+  // Swing (Phase 7)
+  // ---------------------------------------------------------------------------
+
+  /** true: started, false: a bar is ahead (waiting / rejected), null: no bar involved. */
+  _trySwing(ctx) {
+    const p = this.player;
+    const S = PARKOUR.swing;
+    if (p.horizontalSpeed < S.minSpeed) return null;
+    const pool = this.pools.get('swing');
+    for (const bar of this.swingBars) {
+      const g = this._barGeom(bar, p.position, ctx.dir, 4.5);
+      if (!g) continue;
+      let waiting = false;
+      for (const e of pool.order(() => true, this.rng)) {
+        const m = e.clip.meta;
+        const dH = g.dH - m.grip.y;
+        if (dH < S.barHeight[0] || dH > S.barHeight[1]) { this._reject('swing', `${e.key}: bar height ${g.dH.toFixed(2)} m`); continue; }
+        // Start where the clip's distance from the hips to the catch point matches.
+        const fA = Math.round(m.start * FPS);
+        const fB = Math.round(m.takeoff * FPS) - 3;
+        const distAt = (f) => m.grip.z - e.clip.root[f].z;
+        if (g.dist > distAt(fA) + 0.05) { waiting = true; continue; } // keep running in
+        if (g.dist < distAt(fB)) { this._reject('swing', `${e.key}: too close to the bar`); continue; }
+        let f = fA;
+        while (f < fB && distAt(f + 1) > g.dist) f++;
+        const d0 = distAt(f);
+        const d1 = distAt(f + 1);
+        const t0 = (f + clamp((d0 - g.dist) / Math.max(1e-4, d0 - d1), 0, 1)) / FPS;
+        const seg = this._swingSegment(e, bar, g, t0);
+        if (typeof seg === 'string') { this._reject('swing', `${e.key}: ${seg}`); continue; }
+        const why = this._validate(seg) ?? this._swingFloors(seg);
+        if (why) { this._reject('swing', `${e.key}: ${why}`); continue; }
+        return this._begin(seg, 'swing', pool);
+      }
+      this.waiting = waiting;
+      return false;
+    }
+    return null;
+  }
+
+  _swingSegment(e, bar, g, t0) {
+    const p = this.player;
+    const S = PARKOUR.swing;
+    const m = e.clip.meta;
+    const J = e.clip.joints;
+    const n = e.clip.root.length;
+    const fwd = g.fwd;
+    const side = new THREE.Vector3(fwd.z, 0, -fwd.x); // clip +X for a clip facing fwd
+    const yaw = Math.atan2(fwd.x, fwd.z);
+    const floorY = p.position.y;
+    const origin = bar.center.clone().addScaledVector(bar.axis, g.lateral);
+    origin.y = floorY;
+    // Hands pinned to the bar while hanging: per-frame body offsets (up, forward).
+    const fC = Math.round(m.catchT * FPS);
+    const fR = Math.round(m.release * FPS);
+    const corrY = [];
+    const corrZ = [];
+    for (let f = 0; f < n; f++) {
+      const k = Math.min(fR, Math.max(fC, f));
+      corrY.push(g.dH - (J.LeftHand[k].y + J.RightHand[k].y) / 2);
+      corrZ.push(m.grip.z - (J.LeftHand[k].z + J.RightHand[k].z) / 2);
+    }
+    const at = (arr, t) => {
+      const x = clamp(t * FPS, 0, n - 1);
+      const i = Math.floor(x);
+      return arr[i] + (arr[Math.min(n - 1, i + 1)] - arr[i]) * (x - i);
+    };
+    // Landing floor under the feet at touch-down.
+    const fL = Math.round(m.landing * FPS);
+    let foot = null;
+    for (const j of ['LeftToeBase', 'RightToeBase', 'LeftFoot', 'RightFoot']) {
+      const q = J[j][fL];
+      if (!foot || q.y < foot.y) foot = q;
+    }
+    const land = origin.clone().addScaledVector(side, foot.x - m.grip.x).addScaledVector(fwd, foot.z - m.grip.z);
+    const ly = this.probe.topAt(land.x, land.z, floorY + S.landing[1] + 0.05);
+    if (ly === -Infinity) return 'no landing floor';
+    const dL = ly - floorY;
+    if (dL < S.landing[0]) return `landing floor too low (${dL.toFixed(2)} m)`;
+    const r0 = m.takeoff;
+    const vert = (t) => {
+      if (t <= m.catchT) return corrY[fC] * smoothstep(r0, m.catchT, t);
+      if (t <= m.release) return at(corrY, t);
+      return corrY[fR] + (dL - corrY[fR]) * smoothstep(m.release, m.landing, t);
+    };
+    const fwdAdj = (t) => {
+      if (t <= m.catchT) return corrZ[fC] * smoothstep(r0, m.catchT, t);
+      if (t <= m.release) return at(corrZ, t);
+      return corrZ[fR] * (1 - smoothstep(m.release, m.landing, t));
+    };
+    // Run-in played speed-matched, easing to the swing rate before the catch.
+    const approach = clamp(p.horizontalSpeed / Math.max(0.5, m.approachSpeed), ...S.approachRate);
+    const rateAt = (t) => approach + (S.swingRate - approach) * smoothstep(r0 - 4 / FPS, m.catchT, t);
+    return new Segment({
+      clip: e.clip, key: e.key, kind: 'swing', loop: false,
+      t0, t1: m.end, rate: approach, rateAt,
+      fwd: fwd.clone(), side, yaw,
+      origin,
+      xRef: m.grip.x, zRef: m.grip.z,
+      a: 1, uk: null,
+      vert, fwdAdj,
+      fadeIn: PARKOUR.fade.swing,
+      end: { posture: 'auto', exitSpeed: 0, carry: true, fade: PARKOUR.exitFade.swing, floorY: ly },
+      bar, floorY, dL,
+    });
+  }
+
+  /** Swing floors: feet planted on the take-off floor before, on the landing floor after. */
+  _swingFloors(seg) {
+    const m = seg.meta;
+    const J = seg.clip.joints;
+    const root = new THREE.Vector3();
+    const w = new THREE.Vector3();
+    for (const f of seg.frames()) {
+      if (m.sole[f] > 0.03) continue;
+      const t = f / FPS;
+      const before = t <= m.takeoff;
+      if (!before && t < m.landing) continue;
+      root.copy(seg.clip.root[f]);
+      let foot = null;
+      for (const j of ['LeftToeBase', 'RightToeBase', 'LeftFoot', 'RightFoot']) {
+        seg.toWorld(J[j][f], root, t, w);
+        if (!foot || w.y < foot.y) foot = w.clone();
+      }
+      const expected = before ? seg.floorY : seg.floorY + seg.dL;
+      const floor = this.probe.topAt(foot.x, foot.z, expected + 0.12);
+      if (floor === -Infinity || Math.abs(floor - expected) > 0.08) return `no floor under the feet (frame ${f})`;
+    }
+    return null;
+  }
+
   _reject(action, why) {
     this.lastResult = `${action} rejected: ${why}`;
     this.stats.rejected[action] = (this.stats.rejected[action] ?? 0) + 1;
@@ -679,7 +876,7 @@ export class ParkourController {
     const seg = this.segment;
     const p = this.player;
     seg.elapsed += dt;
-    seg.t += dt * seg.rate;
+    seg.t += dt * (seg.rateAt ? seg.rateAt(seg.t) : seg.rate);
     let done = false;
     if (seg.loop) {
       if (seg.t >= seg.t1) seg.t -= seg.t1;
