@@ -15,6 +15,12 @@ import { canonicalBoneName } from '../character/Rig.js';
 
 export const BAKE_FPS = 30;
 const FOOT_BONES = ['LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase'];
+/** Joints recorded (rig space, per baked frame) for traversal clips: analysis + collision checks. */
+export const TRACE_JOINTS = [
+  'Hips', 'Spine1', 'Spine2', 'Neck', 'Head',
+  'LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand',
+  'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase', 'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase',
+];
 
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
@@ -156,6 +162,10 @@ function median(arr) {
  *       removeRise  drop upward hips motion (physics does the jumping),
  *       groundAlign true: lowest foot/toe over the clip rests at its rest-pose height;
  *                   'ends': same, using only the first/last frames.
+ *       extractRoot (traversal clips) fn({ joints, topHeights, restFootY, n }) -> Vector3[]:
+ *                   per-frame root positions (rig space) removed from the hips track, so the
+ *                   clip plays in place and the game moves the character along the root.
+ *                   `joints` (TRACE_JOINTS, positions before root removal) are returned too.
  * Returns { clip, duration, loop, naturalSpeed, phaseOffset, stride, groundOffset,
  *           yawCorrection, topHeights (rig-space top-of-head height per baked frame) }.
  */
@@ -302,6 +312,7 @@ export function bakeClip(src, clip, tgt, opts = {}) {
   const restHipsRig = tgt.rig.rest.get('Hips').position;
   const feet = FOOT_BONES.map(() => []);
   const heads = [];
+  const trace = opts.extractRoot ? Object.fromEntries(TRACE_JOINTS.filter((j) => tgt.info.has(j)).map((j) => [j, []])) : null;
   const fk = (f, hipsLocalPos) => {
     const mats = new Map();
     for (const name of tgt.order) {
@@ -318,6 +329,7 @@ export function bakeClip(src, clip, tgt, opts = {}) {
     const mats = fk(f, hipsLocal[f]);
     FOOT_BONES.forEach((b, i) => feet[i].push(new THREE.Vector3().setFromMatrixPosition(mats.get(b))));
     heads.push(tgt.headTopLocal.clone().applyMatrix4(mats.get('Head'))); // top of head/ears, rig space
+    if (trace) for (const j in trace) trace[j].push(new THREE.Vector3().setFromMatrixPosition(mats.get(j)));
   }
 
   // Feet anchoring (XZ) and ground alignment (Y): one rigid shift of the whole pose.
@@ -349,6 +361,7 @@ export function bakeClip(src, clip, tgt, opts = {}) {
     for (const d of hipsDelta) d.sub(shift);
     for (const arr of feet) for (const p of arr) p.sub(shift);
     for (const p of heads) p.sub(shift);
+    if (trace) for (const j in trace) for (const p of trace[j]) p.sub(shift);
     hipsLocal.forEach((_, i) => hipsLocal[i].copy(restHipsRig).add(hipsDelta[i]).applyMatrix4(hipsParentInv));
   }
 
@@ -384,6 +397,53 @@ export function bakeClip(src, clip, tgt, opts = {}) {
     });
   }
 
+  // Sideways loops (cover sneaks): the same planted-foot measure along X. Signed:
+  // + = the body travels toward +X (the character's left). holdTime is a calm
+  // double-support frame (both feet down, hips near their mean height) that can be
+  // held as the idle pose of the loop — the loop starts from it, so start / stop
+  // never pops.
+  let lateralSpeed = 0;
+  let holdTime = 0;
+  if (loop && n > 2) {
+    const speeds = [];
+    const footH = (f, side) => Math.min(...[side, side + 2].map((i) => feet[i][f].y - tgt.restFootY[FOOT_BONES[i]]));
+    for (let f = 0; f < n; f++) {
+      const g = (f + 1) % n;
+      const i = footH(f, 0) <= footH(f, 1) ? 0 : 1;
+      if (footH(f, i) > 0.03) continue;
+      const lo = feet[i][f].y - tgt.restFootY[FOOT_BONES[i]] <= feet[i + 2][f].y - tgt.restFootY[FOOT_BONES[i + 2]] ? i : i + 2;
+      speeds.push(-(feet[lo][g].x - feet[lo][f].x) * BAKE_FPS);
+    }
+    const sign = Math.sign(speeds.reduce((a, b) => a + b, 0));
+    lateralSpeed = sign * median(speeds.filter((v) => Math.sign(v) === sign).map(Math.abs));
+    const meanY = hipsDelta.reduce((a, d) => a + d.y, 0) / n;
+    let best = Infinity;
+    for (let f = 0; f < n; f++) {
+      const score = Math.max(footH(f, 0), footH(f, 1)) + 0.5 * Math.abs(hipsDelta[f].y - meanY);
+      if (score < best) { best = score; holdTime = f / BAKE_FPS; }
+    }
+  }
+
+  // --- Root motion extraction (traversal clips) --------------------------------
+  let root = null;
+  let meta = null;
+  if (opts.extractRoot) {
+    const res = opts.extractRoot({ joints: trace, topHeights: heads.map((p) => p.y), restFootY: tgt.restFootY, n });
+    root = res.root;
+    meta = res.meta ?? null;
+    hipsDelta.forEach((d, i) => d.sub(root[i]));
+    // Optional per-frame pose lift (keeps big-headed rigs from rolling through the floor).
+    if (res.lift) {
+      res.lift.forEach((y, i) => {
+        if (!y) return;
+        hipsDelta[i].y += y;
+        heads[i].y += y;
+        for (const j in trace) trace[j][i].y += y;
+      });
+    }
+    hipsLocal.forEach((_, i) => hipsLocal[i].copy(restHipsRig).add(hipsDelta[i]).applyMatrix4(hipsParentInv));
+  }
+
   // --- Build tracks -------------------------------------------------------
   const keyTimes = [];
   for (let f = 0; f < times.length; f++) keyTimes.push(times[f] - start);
@@ -416,12 +476,18 @@ export function bakeClip(src, clip, tgt, opts = {}) {
     phaseOffset,
     stride: naturalSpeed * duration, // meters travelled per full cycle
     speedSource,
+    lateralSpeed, // sideways loops: signed planted-foot speed along X (+ = toward the character's left)
+    lateralStride: Math.abs(lateralSpeed) * duration,
+    holdTime, // loops: calm double-support frame usable as a held idle pose
     groundOffset,
     yawCorrection,
     torsoYaw,
     travelYaw,
     torsoYawStart: torsoYawPerFrame[0] ?? 0,
     torsoYawEnd: torsoYawPerFrame[torsoYawPerFrame.length - 1] ?? 0,
-    topHeights: heads.map((p) => p.y), // highest point of the body per frame (m)
+    topHeights: heads.map((p) => p.y), // highest point of the head per frame (m)
+    root, // traversal clips: per-frame root (rig space) removed from the pose
+    joints: trace, // traversal clips: per-frame joint positions incl. root motion
+    meta,
   };
 }

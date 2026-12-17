@@ -18,13 +18,14 @@ export const CONFIG = {
     radius: 0.32,
     height: 1.8,
 
-    // Tuned to the retargeted clips' natural ground speeds on this rig
-    // (walk 1.16, run 3.19, sprint 4.19 m/s) so playback stays ~1.2-1.3x and feet don't slide.
-    runSpeed: 3.8,
-    sprintSpeed: 5.7,
+    // Retargeted clips' natural ground speeds on this rig: walk 1.16, run 3.19, sprint
+    // 4.19 m/s. Phase 3 tuning runs faster (clips play ~1.4-1.6x, stride-synced).
+    runSpeed: 4.5,
+    sprintSpeed: 6.6,
     groundAccel: 12, // 0 -> run in ~0.3 s (passes through the walk blend)
-    sprintAccel: 5, // run -> sprint (momentum build-up)
+    sprintAccel: 6, // run -> sprint (momentum build-up)
     groundDecel: 14,
+    overspeedDecel: 3.0, // above the target speed with input held (momentum from parkour): bleed off gently
     groundTurnSpeed: 11, // rad/s the velocity direction can rotate on the ground
     skidDot: -0.45, // input vs. velocity dot below this = sharp reversal -> skid
     skidDecel: 34,
@@ -33,11 +34,10 @@ export const CONFIG = {
     turnSharpness: 14, // visual facing damping
 
     gravity: 26,
-    fallGravityMultiplier: 1.2, // keeps the 4 m sprint gap clearable at sprintSpeed (level unchanged)
-    lowJumpGravityMultiplier: 2.4, // released jump early -> shorter hop
-    jumpSpeed: 9.2, // ~1.6 m apex with jump held; airtime keeps the 4 m sprint gap clearable
-    coyoteTime: 0.12,
-    jumpBuffer: 0.14,
+    fallGravityMultiplier: 1.2,
+    // Phase 4: there is no standalone jump. Space is the hold-to-traverse parkour key
+    // (vault / mantle / running wall climb).
+    coyoteTime: 0.12, // grace time off a ledge before a slide counts as airborne
     maxFallSpeed: 45,
 
     // --- Phase 2: crouch & slide ---------------------------------------------
@@ -48,9 +48,9 @@ export const CONFIG = {
     slideHeight: 0.9,
     crouchSpeed: 1.15, // Crouched Walking's natural speed on this rig: 1.00 m/s
     crouchAccel: 10,
-    slideMinSpeed: 4.6, // must be sprinting (run 3.8 is too slow)
+    slideMinSpeed: 5.3, // must be sprinting (run 4.5 is too slow)
     slideBoost: 0.5, // small push on entry; capped by slideMaxSpeed
-    slideMaxSpeed: 6.6,
+    slideMaxSpeed: 7.4,
     slideFriction: 3.2, // m/s² while sliding (~0.33 g kinetic friction)
     slideExitSpeed: 2.4,
     slideMaxTime: 1.6,

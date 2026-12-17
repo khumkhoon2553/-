@@ -6,11 +6,13 @@ export const ACTIONS = {
   left: ['KeyA', 'ArrowLeft'],
   right: ['KeyD', 'ArrowRight'],
   sprint: ['ShiftLeft', 'ShiftRight'],
-  jump: ['Space'],
-  crouch: ['KeyC'], // Phase 2: crouch, Shift+C slide (not implemented yet)
-  interact: ['KeyF'], // Phase 3: cover (not implemented yet)
-  fire: ['Mouse0'], // Phase 4: firearm (not implemented yet)
-  reset: ['KeyR'], // debug: respawn
+  parkour: ['Space'], // hold: vault / mantle / running wall climb (no standalone jump)
+  crouch: ['KeyC'], // crouch toggle; Shift+C slide
+  cover: ['KeyF'], // take / leave cover (A / D along it, W edge transition, S leave)
+  aim: ['Mouse2'], // hold: over-the-shoulder aim (Phase 6)
+  fire: ['Mouse0'], // hold: automatic fire
+  reload: ['KeyR'],
+  reset: ['Backspace'], // debug: respawn (moved from R, which reloads since Phase 6)
   debug: ['Backquote'], // debug: toggle animation overlay
 };
 

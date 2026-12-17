@@ -1,5 +1,7 @@
+import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { SourceSkeleton, TargetSkeleton, bakeClip, BAKE_FPS } from './Retargeter.js';
+import { analyzeTraversal } from '../parkour/ClipAnalysis.js';
 
 // Mixamo clips in assets/animations/ (FBX Binary, Without Skin, 30 fps).
 // Segments are detected from foot contact / body height, not hand-picked frames.
@@ -33,6 +35,77 @@ export const CLIP_SPECS = {
   // Baseball-style slide: side-on torso, travels straight ahead.
   slide: { file: 'Running Slide.fbx', groundAlign: 'ends', lockXZ: true, faceForward: 'travel', slideMarkers: true },
 };
+
+// Phase 3 — traversal clip pools. Every file named <Prefix>.fbx or <Prefix>_<NN>.fbx in
+// assets/animations/ joins that pool automatically (the file list comes from the build's
+// animation manifest), so variations are added by dropping files in — no code changes.
+// Traversal clips keep their root motion: it is extracted at bake time (ClipAnalysis)
+// and the parkour controller moves the character along it, fitted to the obstacle.
+export const TRAVERSAL_POOLS = {
+  lowVault: { prefix: 'LowVault', kind: 'vault' },
+  runningVault: { prefix: 'RunningVault', kind: 'vault' },
+  highVault: { prefix: 'HighVault', kind: 'vault' },
+  speedVault: { prefix: 'SpeedVault', kind: 'vault' },
+  mantle: { prefix: 'Mantle', kind: 'mantle' },
+  wallClimb: { prefix: 'RunningWallClimb', kind: 'wallClimb' },
+};
+
+const KIND_BAKE = {
+  vault: { faceForward: 'travel', groundAlign: 'ends' },
+  wallClimb: { faceForward: 'travel' },
+  mantle: {},
+};
+
+/** Traversal clip specs for the files present (keys = file base names). */
+export function traversalSpecs(files = []) {
+  const specs = {};
+  for (const file of files) {
+    for (const [pool, def] of Object.entries(TRAVERSAL_POOLS)) {
+      const m = new RegExp(`^${def.prefix}(?:_(\\d+))?\\.fbx$`, 'i').exec(file);
+      if (!m) continue;
+      specs[file.replace(/\.fbx$/i, '')] = { file, pool, kind: def.kind, traversal: true, ...KIND_BAKE[def.kind] };
+    }
+  }
+  return specs;
+}
+
+// Cover clips (optional: loaded only if the file is present; without them cover falls
+// back to the crouch / standing locomotion clips). Back-to-wall clips that walk straight
+// sideways in the source, so they keep the source facing (faceForward: false) — aiming
+// the torso would bend the walk toward / away from the wall, 'travel' would turn it 90°.
+// "Left" = toward the character's own left (toward screen right when the camera looks
+// at the wall). The turns go from the Left lead pose to the Right lead pose (played in
+// reverse for Right -> Left); their sideways root motion is extracted so the cover
+// controller moves the body along it.
+export const COVER_SPECS = {
+  coverHighL: { file: 'Left Cover Sneak.fbx', cover: 'high', side: 1 },
+  coverHighR: { file: 'Right Cover Sneak.fbx', cover: 'high', side: -1 },
+  coverLowL: { file: 'Crouched Sneaking Left.fbx', cover: 'low', side: 1 },
+  coverLowR: { file: 'Crouched Sneaking Right.fbx', cover: 'low', side: -1 },
+  coverHighTurn: { file: 'Standing Cover Turn.fbx', cover: 'high', turn: true },
+  coverLowTurn: { file: 'Crouch Cover Turn.fbx', cover: 'low', turn: true },
+};
+
+/** Cover clip specs for the files present (all of them if no file list is known). */
+export function coverSpecs(files = []) {
+  const have = new Set(files.map((f) => f.toLowerCase()));
+  const specs = {};
+  for (const [key, def] of Object.entries(COVER_SPECS)) {
+    if (files.length && !have.has(def.file.toLowerCase())) continue;
+    specs[key] = def.turn
+      ? { ...def, groundAlign: true, faceForward: false, lateralRoot: true }
+      : { ...def, loop: true, groundAlign: true, inPlace: true, faceForward: false, holdIdle: true };
+  }
+  return specs;
+}
+
+/** Root motion of a cover turn: the hips' sideways (X) travel from the first frame. */
+function lateralRoot({ joints, n }) {
+  const h = joints.Hips;
+  const root = [];
+  for (let i = 0; i < n; i++) root.push(new THREE.Vector3(h[i].x - h[0].x, 0, 0));
+  return { root, meta: { shiftX: root[n - 1].x } };
+}
 
 const CONTACT_EPS = 3; // source units (cm): foot counts as on the ground within this height
 
@@ -103,12 +176,13 @@ function torsoCorrection(baked) {
 }
 
 /**
- * Load and retarget every clip in CLIP_SPECS onto the character rig.
+ * Load and retarget every clip in CLIP_SPECS (+ traversal pools found in `files`)
+ * onto the character rig.
  * Returns { clips: {key: bakedInfo}, errors: [{key, file, message}] }.
  */
-export async function loadAnimationLibrary(baseUrl, rig, { onProgress, loader = new FBXLoader() } = {}) {
+export async function loadAnimationLibrary(baseUrl, rig, { onProgress, loader = new FBXLoader(), files = [] } = {}) {
   const target = new TargetSkeleton(rig);
-  const entries = Object.entries(CLIP_SPECS);
+  const entries = Object.entries({ ...CLIP_SPECS, ...traversalSpecs(files), ...coverSpecs(files) });
   const clips = {};
   const errors = [];
   let done = 0;
@@ -147,6 +221,8 @@ export async function loadAnimationLibrary(baseUrl, rig, { onProgress, loader = 
         if (!from || !to) throw new Error(`needs ${spec.faceForward.from} and ${spec.faceForward.to}`);
         opts.faceForward = { from: torsoCorrection(from), to: torsoCorrection(to) };
       }
+      if (spec.traversal) opts.extractRoot = (data) => analyzeTraversal(spec.kind, data);
+      if (spec.lateralRoot) opts.extractRoot = lateralRoot;
       const baked = bakeClip(src, source, target, opts);
       clips[key] = {
         ...baked,
@@ -154,7 +230,18 @@ export async function loadAnimationLibrary(baseUrl, rig, { onProgress, loader = 
         start,
         end,
         markers: spec.slideMarkers ? slideMarkers(baked.topHeights) : null,
+        pool: spec.pool ?? null,
+        kind: spec.kind ?? null,
       };
+      if (spec.pool && !clips[key].meta) clips[key].meta = { kind: spec.kind }; // pooled, no traversal data
+      if (spec.cover) Object.assign(clips[key], { cover: spec.cover, side: spec.side ?? 0, turn: !!spec.turn });
+      if (spec.holdIdle) {
+        // Held idle pose of the sneak (its holdTime frame): a separate action, so it can
+        // blend with the moving loop of the same clip.
+        const clip = baked.clip.clone();
+        clip.name = `${key}Idle`;
+        clips[`${key}Idle`] = { ...clips[key], clip, loop: false, idleOf: key };
+      }
     } catch (err) {
       errors.push({ key, file: spec.file, message: err.message });
     } finally {

@@ -12,7 +12,7 @@ export class HUD {
       <div class="start hidden" data-el="start">
         <div class="start-panel">
           <div class="start-title">PARKOUR PROTOTYPE</div>
-          <div class="start-sub">Phase 2 · Crouch &amp; slide</div>
+          <div class="start-sub">Phase 6 · Weapon</div>
           <div class="start-cta">Click to play</div>
           <div class="start-hint">Mouse look · Esc releases the mouse</div>
         </div>
@@ -20,12 +20,13 @@ export class HUD {
       <div class="panel help">
         <div><b>WASD</b> move</div>
         <div><b>Shift</b> sprint</div>
-        <div><b>Space</b> jump (hold = higher)</div>
         <div><b>C</b> crouch (toggle)</div>
         <div><b>Shift+C</b> slide (while sprinting)</div>
+        <div><b>Hold Space</b> while running: vault · mantle · wall climb</div>
+        <div><b>F</b> cover · <b>A/D</b> along · <b>W</b> at edge: next cover / corner · <b>S</b>/<b>F</b> leave</div>
+        <div><b>RMB</b> aim · <b>LMB</b> fire (hold: auto) · <b>R</b> reload</div>
         <div><b>Mouse</b> look · <b>Wheel</b> zoom</div>
-        <div><b>R</b> respawn</div>
-        <div class="muted">F cover · LMB fire — later phases</div>
+        <div><b>Backspace</b> respawn</div>
       </div>
       <div class="panel stats">
         <div class="speed"><span data-el="speed">0.0</span><small> m/s</small></div>
@@ -40,9 +41,22 @@ export class HUD {
         <div class="ad-row"><span>speed</span><b data-el="adSpeed">—</b></div>
         <div class="ad-row"><span>rate</span><b data-el="adRate">—</b></div>
         <div class="ad-row"><span>transition</span><b data-el="adTransition">—</b></div>
+        <div class="ad-row"><span>parkour</span><b data-el="adParkour">—</b></div>
+        <div class="ad-row"><span>last</span><b data-el="adParkourLast">—</b></div>
+        <div class="ad-row"><span>cover</span><b data-el="adCover">—</b></div>
+        <div class="ad-row"><span>cover last</span><b data-el="adCoverLast">—</b></div>
+        <div class="ad-row"><span>weapon</span><b data-el="adWeapon">—</b></div>
+        <div class="ad-row"><span>weapon last</span><b data-el="adWeaponLast">—</b></div>
         <div class="ad-clips" data-el="adClips"></div>
       </div>
+      <div class="crosshair hidden" data-el="crosshair"><i></i><i></i><i></i><i></i><b></b></div>
+      <div class="panel weapon hidden" data-el="weapon">
+        <div class="ammo"><span data-el="mag">0</span><small> / <span data-el="reserve">0</span></small></div>
+        <div class="speedbar reloadbar"><div data-el="reloadFill"></div></div>
+        <div class="state" data-el="weaponState">UZI</div>
+      </div>
       <div class="warning hidden" data-el="warning"></div>
+      <div class="prompt hidden" data-el="prompt"></div>
     `;
     container.appendChild(this.root);
     this.el = {};
@@ -65,7 +79,7 @@ export class HUD {
   }
 
   /** Development overlay: active clips + weights, state, speed, transition. */
-  updateAnimDebug(info, moveState, player = null) {
+  updateAnimDebug(info, moveState, player = null, parkour = null, cover = null, weapon = null) {
     if (this._t !== 0 || this.el.animDebug.classList.contains('hidden')) return; // same 80 ms throttle as update()
     this.el.adMove.textContent = moveState;
     if (player) {
@@ -74,6 +88,18 @@ export class HUD {
       if (player.standQueued) flags.push('stand queued');
       if (player.slideForced) flags.push('forced');
       this.el.adPosture.textContent = `${player.posture} h=${player.body.height.toFixed(2)}${flags.length ? ' · ' + flags.join(', ') : ''}`;
+    }
+    if (parkour) {
+      this.el.adParkour.textContent = parkour.action === '—' ? '—' : `${parkour.action} · ${parkour.clip}`;
+      this.el.adParkourLast.textContent = parkour.last ?? '—';
+    }
+    if (cover) {
+      this.el.adCover.textContent = cover.state;
+      this.el.adCoverLast.textContent = cover.last ?? '—';
+    }
+    if (weapon) {
+      this.el.adWeapon.textContent = weapon.state;
+      this.el.adWeaponLast.textContent = weapon.last ?? '—';
     }
     if (!info) {
       this.el.adState.textContent = 'procedural fallback';
@@ -103,6 +129,42 @@ export class HUD {
   warn(msg) {
     this.el.warning.textContent = msg;
     this.el.warning.classList.remove('hidden');
+  }
+
+  /** Context prompt (cover hints), bottom centre. null hides it. */
+  setPrompt(text) {
+    if (text === this._prompt) return;
+    this._prompt = text;
+    this.el.prompt.textContent = text ?? '';
+    this.el.prompt.classList.toggle('hidden', !text);
+  }
+
+  /** Weapon HUD: crosshair (aim / hip fire), magazine / reserve, reload bar, status. */
+  updateWeapon(w) {
+    const el = this.el;
+    if (!w) {
+      el.weapon.classList.add('hidden');
+      el.crosshair.classList.add('hidden');
+      return;
+    }
+    el.weapon.classList.remove('hidden');
+    el.crosshair.classList.toggle('hidden', !w.crosshair);
+    if (w.crosshair) {
+      const gap = 5 + w.spread * 4 + (1 - w.aimW) * 4;
+      el.crosshair.style.setProperty('--gap', `${gap.toFixed(1)}px`);
+      el.crosshair.classList.toggle('blocked', !!w.blocked);
+      el.crosshair.classList.toggle('aiming', w.aimW > 0.5);
+    }
+    const key = `${w.mag}|${w.reserve}|${w.status}|${w.reload === null ? '' : w.reload.toFixed(2)}`;
+    if (key === this._wkey) return;
+    this._wkey = key;
+    el.mag.textContent = w.mag;
+    el.reserve.textContent = w.reserve;
+    el.weapon.classList.toggle('low', w.mag <= Math.ceil(w.magazine * 0.2));
+    el.reloadFill.style.width = w.reload === null ? `${(100 * w.mag) / w.magazine}%` : `${Math.round(w.reload * 100)}%`;
+    el.weapon.classList.toggle('reloading', w.reload !== null);
+    const label = { reloading: 'Reloading…', empty: w.reserve > 0 ? 'Empty — R reload' : 'Out of ammo', blocked: `Blocked — ${w.blocked ?? ''}`, aiming: 'UZI · aiming', 'hip fire': 'UZI · hip fire', lowered: 'UZI · lowered', ready: 'UZI' };
+    el.weaponState.textContent = label[w.status] ?? 'UZI';
   }
 
   update(dt, player, maxSpeed) {

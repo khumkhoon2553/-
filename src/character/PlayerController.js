@@ -12,11 +12,16 @@ export const PlayerState = Object.freeze({
   CROUCH: 'crouch',
   CROUCH_WALK: 'crouch_walk',
   SLIDE: 'slide',
-  // Reserved for later phases (not implemented yet):
+  // Traversal (ParkourController, hold Space):
   VAULT: 'vault',
-  CLIMB: 'climb',
-  WALLRUN: 'wallrun',
+  MANTLE: 'mantle',
+  CLIMB: 'climb', // running wall climb
+  // Cover (CoverController, Phase 5):
   COVER: 'cover',
+  COVER_MOVE: 'cover_move',
+  COVER_TRANSITION: 'cover_transition',
+  COVER_TURN: 'cover_turn',
+  COVER_AIM: 'cover_aim',
 });
 
 /** Body posture: decides collision height and which movement rules apply. */
@@ -28,8 +33,9 @@ const _dir = new THREE.Vector3();
 const _delta = new THREE.Vector3();
 
 // Momentum-based kinematic controller: camera-relative input, run -> sprint
-// speed build-up, direction turning with skid on sharp reversals, preserved
-// air momentum, coyote time, jump buffering and variable jump height.
+// speed build-up, direction turning with skid on sharp reversals, preserved air
+// momentum. There is no standalone jump: Space is the hold-to-traverse button, and the
+// only ways off the ground are parkour actions and walking off ledges.
 //
 // Posture layer (Phase 2):
 //   C            toggle crouch (grounded). Standing up needs overhead clearance;
@@ -38,9 +44,26 @@ const _delta = new THREE.Vector3();
 //   Slide        keeps momentum, loses speed to friction, limited steering; ends when
 //                slow or after slideMaxTime. Ends standing if there's room, crouched
 //                if only crouch fits, and keeps sliding slowly if neither fits.
-//   Jump         from crouch/slide only if standing clearance exists.
+//
+// Traversal layer: while Space is held and the player moves, an optional
+// ParkourController (vault, mantle, running wall climb) may start an action. A running action owns
+// position and facing; crouch, slide and other actions are ignored until it hands
+// control back.
+//
+// Cover layer (Phase 5): F takes cover via an optional CoverController (only on the
+// ground, not sliding, and never while a parkour action is running).
+// In cover it owns the body: Space (parkour), C and Shift+C do nothing until the
+// player leaves cover with S or F.
+// Priority each frame: running parkour action > cover > F (enter cover) >
+// hold-Space parkour > normal movement.
+//
+// Weapon layer (Phase 6, optional WeaponController): its request (read before this
+// update) can ask for an aim (passed to cover as ctx.aim), turn the body toward the aim
+// (aiming / hip fire: walk speed at most, the body may turn up to strafeMax toward the
+// move direction, moving backward plays the locomotion backward) and block sprinting
+// (so no slide either). It never starts or interrupts parkour.
 export class PlayerController {
-  constructor({ input, collision, cameraRig, character, config, physics }) {
+  constructor({ input, collision, cameraRig, character, config, physics, parkour = null, cover = null, weapon = null }) {
     this.input = input;
     this.collision = collision;
     this.cameraRig = cameraRig;
@@ -53,17 +76,29 @@ export class PlayerController {
     this.moveDir = new THREE.Vector3(0, 0, -1);
     this.body = { position: this.position, radius: config.radius, height: config.height };
     // Collision height over time during the slide drop-in (set from the slide clip).
+    this.parkour = parkour;
+    parkour?.attach(this);
+    this.cover = cover;
+    cover?.attach(this);
+    this.coverPrompt = null;
+    this.weapon = weapon;
+    this.locoReverse = false;
+    this._ctx = {
+      aim: false, aimYaw: 0,
+      dir: new THREE.Vector3(), hasInput: false, spaceHeld: false, spacePressed: false, crouchPressed: false, dt: 0,
+      ix: 0, iz: 0, forwardPressed: false, coverPressed: false, camForward: new THREE.Vector3(), camRight: new THREE.Vector3(),
+    };
     this.slideProfile = { dropDuration: 0.25, heightAt: (t) => config.height + (config.slideHeight - config.height) * Math.min(1, t / 0.25) };
     this.respawn();
   }
 
   respawn() {
+    this.parkour?.cancel();
+    this.cover?.cancel();
     this.position.set(...this.cfg.spawn);
     this.velocity.set(0, 0, 0);
     this.facing = this.cfg.spawnFacing;
     this.grounded = false;
-    this.coyoteTimer = 0;
-    this.jumpBufferTimer = 0;
     this.justJumped = false;
     this.landed = false;
     this.landImpact = 0;
@@ -166,8 +201,7 @@ export class PlayerController {
       this.cameraRig.snapTo(this.position);
     }
 
-    this.jumpBufferTimer = input.wasActionPressed('jump') ? cfg.jumpBuffer : Math.max(0, this.jumpBufferTimer - dt);
-    this.coyoteTimer = this.grounded ? cfg.coyoteTime : Math.max(0, this.coyoteTimer - dt);
+    this.justJumped = false;
 
     const ix = (input.isActionDown('right') ? 1 : 0) - (input.isActionDown('left') ? 1 : 0);
     const iz = (input.isActionDown('forward') ? 1 : 0) - (input.isActionDown('back') ? 1 : 0);
@@ -176,7 +210,44 @@ export class PlayerController {
     _dir.set(0, 0, 0).addScaledVector(_fwd, iz).addScaledVector(_right, ix);
     const hasInput = _dir.lengthSq() > 1e-6;
     if (hasInput) _dir.normalize();
-    const sprinting = hasInput && input.isActionDown('sprint');
+    const wr = this.weapon?.request;
+    const sprinting = hasInput && input.isActionDown('sprint') && !wr?.noSprint;
+
+    // Traversal (hold Space): a running action owns the body; otherwise one may start.
+    const ctx = this._ctx;
+    ctx.dir.copy(_dir);
+    ctx.hasInput = hasInput;
+    ctx.spaceHeld = input.isActionDown('parkour');
+    ctx.spacePressed = input.wasActionPressed('parkour');
+    ctx.crouchPressed = input.wasActionPressed('crouch');
+    ctx.dt = dt;
+    ctx.ix = ix;
+    ctx.iz = iz;
+    ctx.forwardPressed = input.wasActionPressed('forward');
+    ctx.coverPressed = input.wasActionPressed('cover');
+    ctx.camForward.copy(_fwd);
+    ctx.camRight.copy(_right);
+    ctx.aim = !!wr?.aim;
+    ctx.aimYaw = wr?.aimYaw ?? 0;
+    this.locoReverse = false;
+    // Cover: never while a parkour action is running.
+    if (this.cover && !this.parkour?.active) {
+      if (this.cover.active) {
+        this.cover.update(dt, ctx);
+        this.coverPrompt = this.cover.prompt();
+        return this._traversalFrame(dt);
+      }
+      if (ctx.coverPressed && this.cover.tryEnter(ctx)) {
+        this.cover.update(dt, ctx);
+        this.coverPrompt = this.cover.prompt();
+        return this._traversalFrame(dt);
+      }
+      this.coverPrompt = this.cover.hint(ctx, dt);
+    } else this.coverPrompt = null;
+    if (this.parkour && (this.parkour.active || this.parkour.tryStart(ctx))) {
+      if (this.parkour.active) this.parkour.update(dt, ctx);
+      return this._traversalFrame(dt);
+    }
 
     this._postureInput();
     if (this.posture === Posture.SLIDE) this._slideHorizontal(dt, hasInput);
@@ -192,6 +263,17 @@ export class PlayerController {
     this.character.root.rotation.y = this.facing;
   }
 
+  /** End of a frame in which a traversal action or cover moved the body. */
+  _traversalFrame(dt) {
+    this.landed = false;
+    this.landImpact = 0;
+    this.airTime = 0;
+    this._stateUpdate(dt);
+    this.cameraRig.setPivotHeight?.(this._cameraPivot());
+    this.character.root.position.copy(this.position);
+    this.character.root.rotation.y = this.facing;
+  }
+
   _horizontal(dt, hasInput, sprinting) {
     const cfg = this.cfg;
     const v = this.velocity;
@@ -201,7 +283,8 @@ export class PlayerController {
       if (speed > 0.05) this.moveDir.set(v.x / speed, 0, v.z / speed);
       if (hasInput) {
         const crouched = this.posture === Posture.CROUCH;
-        const target = crouched ? cfg.crouchSpeed : sprinting ? cfg.sprintSpeed : cfg.runSpeed;
+        let target = crouched ? cfg.crouchSpeed : sprinting ? cfg.sprintSpeed : cfg.runSpeed;
+        if (this.weapon?.request.face) target = Math.min(target, this.weapon.cfg.movement.aimSpeed);
         const dot = this.moveDir.dot(_dir);
         if (speed > cfg.runSpeed * 0.5 && dot < cfg.skidDot) {
           speed = Math.max(0, speed - cfg.skidDecel * dt); // skid before reversing
@@ -217,7 +300,9 @@ export class PlayerController {
             const accel = crouched ? cfg.crouchAccel : speed < cfg.runSpeed ? cfg.groundAccel : cfg.sprintAccel;
             speed = Math.min(target, speed + accel * dt);
           } else {
-            speed = Math.max(target, speed - cfg.groundDecel * dt);
+            // Faster than the target (after a slide or traversal exit): ease
+            // down to it instead of braking hard, so momentum carries.
+            speed = Math.max(target, speed - (crouched ? cfg.groundDecel : cfg.overspeedDecel) * dt);
           }
         }
       } else {
@@ -283,24 +368,8 @@ export class PlayerController {
   _vertical(dt) {
     const cfg = this.cfg;
     const v = this.velocity;
-    let g = cfg.gravity;
-    if (v.y < 0) g *= cfg.fallGravityMultiplier;
-    else if (v.y > 0 && !this.input.isActionDown('jump')) g *= cfg.lowJumpGravityMultiplier;
+    const g = cfg.gravity * (v.y < 0 ? cfg.fallGravityMultiplier : 1);
     v.y = Math.max(v.y - g * dt, -cfg.maxFallSpeed);
-
-    this.justJumped = false;
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && this.posture !== Posture.STAND) {
-      // Jumping out of a crouch or slide stands up first — only if there is room.
-      if (this.canFit(cfg.height)) this._setPosture(Posture.STAND);
-      else this.jumpBufferTimer = 0;
-    }
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      v.y = cfg.jumpSpeed;
-      this.grounded = false;
-      this.coyoteTimer = 0;
-      this.jumpBufferTimer = 0;
-      this.justJumped = true;
-    }
   }
 
   _integrate(dt) {
@@ -331,7 +400,7 @@ export class PlayerController {
         v.z = 0;
         _delta.z = 0;
       }
-      if (r.contacts.length) this.contacts.push(...r.contacts); // for future wall-run / vault / cover
+      if (r.contacts.length) this.contacts.push(...r.contacts); // collision contacts (debug / future use)
     }
 
     if (!grounded && wasGrounded && !this.justJumped && v.y <= 0) {
@@ -347,6 +416,24 @@ export class PlayerController {
 
   _facingUpdate(dt) {
     const v = this.velocity;
+    const wr = this.weapon?.request;
+    if (wr?.face && this.posture !== Posture.SLIDE) {
+      // Aiming / hip fire: face the aim; moving, turn at most strafeMax toward the move
+      // direction (the spine twists the rest); moving backward plays locomotion backward.
+      const mv = this.weapon.cfg.movement;
+      const max = (mv.strafeMax * Math.PI) / 180;
+      let target = wr.aimYaw;
+      if (Math.hypot(v.x, v.z) > 0.3) {
+        let d = wrapAngle(Math.atan2(v.x, v.z) - wr.aimYaw);
+        if (Math.abs(d) > Math.PI * 0.62) {
+          this.locoReverse = true;
+          d = wrapAngle(d + Math.PI);
+        }
+        target = wr.aimYaw + clamp(d, -max, max);
+      }
+      this.facing = dampAngle(this.facing, target, mv.facingRate, dt);
+      return;
+    }
     if (Math.hypot(v.x, v.z) > 0.3) {
       let sharp = this.grounded ? this.cfg.turnSharpness : this.cfg.turnSharpness * 0.35;
       if (this.posture === Posture.SLIDE) sharp *= 0.5; // the body follows the slide line lazily
@@ -358,6 +445,15 @@ export class PlayerController {
     const hs = this.horizontalSpeed;
     const cfg = this.cfg;
     this.landTimer = Math.max(0, this.landTimer - dt);
+    const action = this.parkour?.action;
+    if (action) {
+      this.state = { vault: PlayerState.VAULT, mantle: PlayerState.MANTLE, wallClimb: PlayerState.CLIMB }[action];
+      return;
+    }
+    if (this.cover?.active) {
+      this.state = this.cover.stateName();
+      return;
+    }
     if (this.posture === Posture.SLIDE) this.state = PlayerState.SLIDE;
     else if (!this.grounded) this.state = this.velocity.y > 0 ? PlayerState.JUMP : PlayerState.FALL;
     else if (this.posture === Posture.CROUCH) this.state = hs < 0.15 ? PlayerState.CROUCH : PlayerState.CROUCH_WALK;
@@ -386,6 +482,11 @@ export class PlayerController {
           ? clamp((this.slideStartSpeed - this.horizontalSpeed) / Math.max(0.1, this.slideStartSpeed - this.cfg.slideExitSpeed), 0, 1)
           : 0,
       slideForced: this.slideForced,
+      traversal: this.parkour?.animState() ?? null,
+      traversalExitFade: this.parkour?.lastExitFade ?? 0.25,
+      // Cover: the cover controller's animation request (null when not in cover).
+      cover: this.cover?.active ? this.cover.animState() : null,
+      locoReverse: this.locoReverse, // aiming while moving backward
     };
   }
 }

@@ -15,6 +15,19 @@ import { clamp, damp } from '../utils/math.js';
 //   crouchExit   Crouch To Stand      (one-shot, when standing up from a standstill)
 //   slide        Running Slide: drop-in, then the hold pose stretched over the slide
 //   slideExit    Running Slide: get-up into running
+//   traversal    vault / mantle / running wall climb clips. The parkour controller
+//                sets the clip and its time each frame; a clip change inside the
+//                state crossfades over the segment's fade-in, the same time the
+//                controller blends the body position.
+//   cover        back-to-wall cover clips (when the cover controller asks for them):
+//                per height (low / high) a Left and a Right sneak loop plus their held
+//                idle frames, blended by the signed sideways speed and the lead side;
+//                low <-> high crossfade; the cover turn one-shot (lead side switch) on
+//                top. While this state shows, the visual is shifted toward the wall by
+//                the measured depth of the clips (the collision body stays put).
+//                Without cover clips (or during gap dashes, outer corners and the exit
+//                step) cover uses the old fallback: crouch posture for low cover,
+//                standing locomotion for high cover. No lean in cover.
 //
 // Walk/run/sprint share one stride phase aligned on the left heel strike; crouch
 // walk has its own. Phases advance by ground speed / stride length so foot travel
@@ -30,6 +43,8 @@ export const AnimState = Object.freeze({
   CROUCH_EXIT: 'crouchExit',
   SLIDE: 'slide',
   SLIDE_EXIT: 'slideExit',
+  TRAVERSAL: 'traversal',
+  COVER: 'cover',
 });
 
 const STATES = Object.values(AnimState);
@@ -79,6 +94,13 @@ const FADES = {
   'slideExit>jump': 0.1,
   'slideExit>crouch': 0.25,
 };
+
+// Cover blending (seconds).
+const COVER_FADE = 0.25; // into / out of the cover state
+const COVER_HEIGHT_FADE = 0.3; // low <-> high section
+const COVER_SIDE_FADE = 0.2; // lead side switch without a turn clip
+const COVER_TURN_FADE = { high: [0.15, 0.2], low: [0.25, 0.3] }; // turn in / out (low: longer, its hips sit lower)
+const COVER_WALL_MARGIN = 0.06; // m left between the rearmost vertex and the wall
 
 const LAND_MIN_IMPACT = 6.5; // m/s fall speed below which landing blends straight to locomotion
 const LAND_MAX_SPEED = 2.2; // m/s horizontal: faster landings keep running (roll-through)
@@ -134,6 +156,96 @@ export class CharacterAnimator {
       crouchWalk: moveCfg.crouchSpeed,
     };
     this.slideMarks = clips.slide?.markers ?? null;
+    // Traversal clips active inside the traversal state: [{ key, time, w }], weights sum to 1.
+    this.trav = [];
+    this.travId = null;
+    this.travFade = 0.2;
+    this._travWeightPrev = 0;
+    this._covWeightPrev = 0;
+
+    // Cover clip sets per height (null = fall back to crouch / locomotion clips).
+    const set = (h) => {
+      const L = `cover${h}L`, R = `cover${h}R`;
+      if (!clips[L] || !clips[R]) return null;
+      return { L, R, LI: `${L}Idle`, RI: `${R}Idle`, turn: clips[`cover${h}Turn`] ? `cover${h}Turn` : null };
+    };
+    this.coverSets = { low: set('Low'), high: set('High') };
+    this.cov = { lowW: 1, sideW: 1, moveW: 0, turnW: 0, turnKey: null, turnTime: 0, turnH: 'high', phase: {}, lateral: 0, wallDist: 0, offset: 0 };
+    this.coverDepth = this._measureCoverDepth();
+  }
+
+  /** What the cover controller can use: speeds and turn clips per height (or null). */
+  coverAnimSet() {
+    const out = {};
+    for (const h of ['low', 'high']) {
+      const s = this.coverSets[h];
+      if (!s) { out[h] = null; continue; }
+      const t = s.turn && this.clips[s.turn];
+      out[h] = {
+        speed: (Math.abs(this.clips[s.L].lateralSpeed) + Math.abs(this.clips[s.R].lateralSpeed)) / 2,
+        turn: t ? { duration: t.duration, root: t.root } : null,
+      };
+    }
+    return out.low || out.high ? out : null;
+  }
+
+  /**
+   * Rearmost point of the upper body (skinned vertices bound mainly to the spine, neck,
+   * head, shoulders, arms or hands; m behind the feet origin, character space) for each
+   * cover clip over a few sampled frames: puts the back / head / palms on the wall.
+   * Lower-body geometry (legs and whatever hangs from them, e.g. a coat tail) is left
+   * out — it trails behind the body even in the plain idle and would push the back off
+   * the wall.
+   */
+  _measureCoverDepth() {
+    const keys = Object.keys(this.clips).filter((k) => this.clips[k].cover && this.actions[k]);
+    if (!keys.length) return {};
+    const UPPER = /Spine|Neck|Head|Shoulder|Arm|Hand/;
+    const meshes = [];
+    this.character.model.traverse((o) => {
+      if (!o.isSkinnedMesh) return;
+      const g = o.geometry.attributes;
+      if (!g.skinIndex || !g.skinWeight) return;
+      const n = g.position.count;
+      const step = Math.max(1, Math.floor(n / 4000));
+      const idx = [];
+      for (let i = 0; i < n; i += step) {
+        let bi = 0;
+        for (let j = 1; j < 4; j++) if (g.skinWeight.getComponent(i, j) > g.skinWeight.getComponent(i, bi)) bi = j;
+        const bone = o.skeleton.bones[g.skinIndex.getComponent(i, bi)];
+        if (bone && UPPER.test(bone.name)) idx.push(i);
+      }
+      if (idx.length) meshes.push({ m: o, idx });
+    });
+    const visual = this.character.visual;
+    const inv = new THREE.Matrix4();
+    const v = new THREE.Vector3();
+    const depth = {};
+    for (const a of Object.values(this.actions)) a.weight = 0;
+    for (const k of keys) {
+      const a = this.actions[k];
+      const c = this.clips[k];
+      a.weight = 1;
+      let minZ = Infinity;
+      const frames = c.idleOf ? [c.holdTime] : [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (i / 7) * (c.duration - 1e-3));
+      for (const t of frames) {
+        a.time = t;
+        this.mixer.update(0);
+        this.character.root.updateMatrixWorld(true);
+        inv.copy(visual.matrixWorld).invert();
+        for (const { m, idx } of meshes) {
+          for (const i of idx) {
+            m.getVertexPosition(i, v).applyMatrix4(m.matrixWorld).applyMatrix4(inv);
+            if (v.z < minZ) minZ = v.z;
+          }
+        }
+      }
+      a.weight = 0;
+      a.time = 0;
+      if (Number.isFinite(minZ)) depth[k] = Math.max(0, -minZ);
+    }
+    this.mixer.update(0);
+    return depth;
   }
 
   /**
@@ -157,10 +269,10 @@ export class CharacterAnimator {
     };
   }
 
-  _enter(state) {
+  _enter(state, duration = null) {
     if (state === this.state) return;
     const key = `${this.state}>${state}`;
-    this.transition = { from: this.state, to: state, duration: FADES[key] ?? DEFAULT_FADE, progress: 0 };
+    this.transition = { from: this.state, to: state, duration: duration ?? FADES[key] ?? DEFAULT_FADE, progress: 0 };
     this.state = state;
     this.stateTime = 0;
     const t = this.times;
@@ -180,6 +292,28 @@ export class CharacterAnimator {
     this.prevPosture = posture;
     const S = AnimState;
     const airborne = !s.grounded && (this.airborneTime > AIR_DELAY || s.velY < -3);
+
+    // --- traversal (parkour controller drives the clip) -----------------------------
+    if (s.traversal) {
+      if (st !== S.TRAVERSAL) this._enter(S.TRAVERSAL, s.traversal.fade);
+      return;
+    }
+    if (st === S.TRAVERSAL) {
+      const fade = s.traversalExitFade ?? 0.25;
+      this.airborneTime = 0;
+      if (!s.grounded) return this._enter(S.AIR, fade);
+      return this._enter(posture === 'crouch' ? S.CROUCH : S.LOCOMOTION, fade);
+    }
+
+    // --- cover clips (cover controller decides when they apply) ---------------------
+    if (s.cover?.anim && (this.coverSets.low || this.coverSets.high)) {
+      if (st !== S.COVER) this._enter(S.COVER, COVER_FADE);
+      return;
+    }
+    if (st === S.COVER) {
+      this.airborneTime = 0;
+      return this._enter(posture === 'crouch' ? S.CROUCH : S.LOCOMOTION, COVER_FADE);
+    }
 
     if (s.jumped && this.has('jumpStart')) return this._enter(S.JUMP);
 
@@ -309,7 +443,7 @@ export class CharacterAnimator {
     }
     stride = strideW > 0 ? stride / strideW : 0;
     const cyclesPerSec = stride > 0 ? this.groundSpeed / stride : 0;
-    this.phase = (this.phase + cyclesPerSec * dt) % 1;
+    this.phase = (((this.phase + (this.reverse ? -1 : 1) * cyclesPerSec * dt) % 1) + 1) % 1; // reverse: aiming backpedal
     let authored = 0;
     for (const k of LOCO_CLIPS) if (this.clips[k] && lw[k] > 0) authored += lw[k] / (strideW || 1) / this.clips[k].duration;
     this.playbackRate = authored > 0 ? cyclesPerSec / authored : 0;
@@ -326,7 +460,7 @@ export class CharacterAnimator {
     this.crouchBlend = clamp(this.speed / this.points.crouchWalk, 0, 1);
     const c = this.clips.crouchWalk;
     if (c?.stride > 0) {
-      this.crouchPhase = (this.crouchPhase + (this.groundSpeed / c.stride) * dt) % 1;
+      this.crouchPhase = (((this.crouchPhase + (this.reverse ? -1 : 1) * (this.groundSpeed / c.stride) * dt) % 1) + 1) % 1;
       this.actions.crouchWalk.time = (((this.crouchPhase + c.phaseOffset) % 1) * c.duration) % c.duration;
     }
     if (this.state === AnimState.CROUCH && c?.stride > 0) {
@@ -352,6 +486,110 @@ export class CharacterAnimator {
     this.actions.slide.time = Math.min(t.slide, this.clips.slide.duration - 1e-4);
   }
 
+  /** Track the traversal clip requested by the controller; crossfade when it changes. */
+  _updateTraversal(dt, s) {
+    const req = s.traversal;
+    if (req) {
+      if (req.id !== this.travId) {
+        this.travId = req.id;
+        this.travFade = Math.max(1e-3, req.fade);
+        // A traversal that starts fresh (state not showing yet) needs no inner blend:
+        // the state crossfade from locomotion covers it.
+        const fresh = this._travWeightPrev < 1e-3;
+        this.trav = fresh ? [] : this.trav.filter((e) => e.key !== req.key);
+        this.trav.push({ key: req.key, time: req.time, w: this.trav.length ? 0 : 1 });
+      }
+      const cur = this.trav[this.trav.length - 1];
+      cur.time = req.time;
+      // Linear crossfade (matches the controller's linear position blend). The other
+      // entries share the remainder in proportion, so the weights always sum to 1.
+      const nw = Math.min(1, cur.w + dt / this.travFade);
+      const others = this.trav.reduce((sum, e) => (e === cur ? sum : sum + e.w), 0);
+      for (const e of this.trav) if (e !== cur) e.w = others > 1e-6 ? (e.w / others) * (1 - nw) : 0;
+      cur.w = others > 1e-6 ? nw : 1;
+      this.trav = this.trav.filter((e) => e === cur || e.w > 1e-4);
+      if (this.trav.length === 1) cur.w = 1;
+    }
+    for (const e of this.trav) {
+      const a = this.actions[e.key];
+      const c = this.clips[e.key];
+      if (!a || !c) continue;
+      a.time = c.loop ? e.time % c.duration : Math.min(e.time, c.duration - 1e-4);
+    }
+  }
+
+  /** Cover blend parameters and clip times (state weights are handled by the state machine). */
+  _updateCover(dt, s) {
+    const c = this.cov;
+    const cv = s.cover;
+    const lin = (cur, target, time) => (target > cur ? Math.min(target, cur + dt / time) : Math.max(target, cur - dt / time));
+    if (cv?.anim) {
+      c.wallDist = cv.wallDist;
+      c.lateral = cv.lateral;
+      c.lowW = lin(c.lowW, cv.low ? 1 : 0, COVER_HEIGHT_FADE);
+      if (this._covWeightPrev < 1e-3) {
+        // Fresh entry: no inner blends, start from the requested pose.
+        c.lowW = cv.low ? 1 : 0;
+        c.sideW = cv.side > 0 ? 1 : 0;
+        c.turnW = 0;
+        c.phase = {};
+      }
+      const turn = cv.turn;
+      const h = cv.low ? 'low' : 'high';
+      if (turn && this.coverSets[turn.height]?.turn) {
+        c.turnKey = this.coverSets[turn.height].turn;
+        c.turnH = turn.height;
+        c.turnTime = turn.time;
+        c.turnW = lin(c.turnW, 1, COVER_TURN_FADE[turn.height][0]);
+      } else {
+        c.turnW = lin(c.turnW, 0, COVER_TURN_FADE[c.turnH][1]);
+      }
+      // The lead side follows the controller; under a turn it switches quickly (hidden).
+      c.sideW = lin(c.sideW, cv.side > 0 ? 1 : 0, c.turnW > 0.5 ? 0.08 : COVER_SIDE_FADE);
+      const set = this.coverSets[h];
+      const nat = set ? (Math.abs(this.clips[set.L].lateralSpeed) + Math.abs(this.clips[set.R].lateralSpeed)) / 2 : 1;
+      c.moveW = damp(c.moveW, clamp(Math.abs(c.lateral) / (nat * 0.6), 0, 1), 12, dt);
+      if (this.state === AnimState.COVER) this.playbackRate = Math.abs(c.lateral) / (nat || 1);
+    }
+    // Clip times. Moving loops start at their hold frame (phase 0), so leaving the
+    // held idle pose of the same clip never pops; they rewind once fully idle.
+    for (const set of Object.values(this.coverSets)) {
+      if (!set) continue;
+      for (const k of [set.L, set.R]) {
+        const clip = this.clips[k];
+        if (c.moveW < 0.01) c.phase[k] = 0;
+        else if (clip.lateralStride > 0) c.phase[k] = ((c.phase[k] ?? 0) + (Math.abs(c.lateral) / clip.lateralStride) * dt) % 1;
+        const start = clip.holdTime / clip.duration;
+        this.actions[k].time = (((c.phase[k] ?? 0) + start) % 1) * clip.duration;
+        this.actions[`${k}Idle`].time = clip.holdTime;
+      }
+    }
+    if (c.turnKey) this.actions[c.turnKey].time = clamp(c.turnTime, 0, this.clips[c.turnKey].duration - 1e-4);
+  }
+
+  _coverClips(crouch) {
+    const c = this.cov;
+    const w = {};
+    const add = (k, v) => { if (v > 0) w[k] = (w[k] ?? 0) + v; };
+    const tw = c.turnKey ? c.turnW : 0;
+    add(c.turnKey, tw);
+    for (const [h, hw] of [['low', c.lowW], ['high', 1 - c.lowW]]) {
+      const scale = (1 - tw) * hw;
+      if (scale <= 0) continue;
+      const set = this.coverSets[h];
+      if (!set) {
+        const fb = h === 'low' ? crouch() : { idle: 1 - c.moveW, walk: c.moveW };
+        for (const [k, v] of Object.entries(fb)) add(k, v * scale);
+        continue;
+      }
+      add(set.L, scale * c.sideW * c.moveW);
+      add(set.LI, scale * c.sideW * (1 - c.moveW));
+      add(set.R, scale * (1 - c.sideW) * c.moveW);
+      add(set.RI, scale * (1 - c.sideW) * (1 - c.moveW));
+    }
+    return w;
+  }
+
   /** Clip weights (summing to 1) that a state stands for. */
   _stateClips(state) {
     const has = this.has;
@@ -370,6 +608,13 @@ export class CharacterAnimator {
       case S.CROUCH_EXIT: return has('crouchToStand') ? { crouchToStand: 1 } : { idle: 1 };
       case S.SLIDE:
       case S.SLIDE_EXIT: return has('slide') ? { slide: 1 } : crouch();
+      case S.COVER: return this._coverClips(crouch);
+      case S.TRAVERSAL: {
+        if (!this.trav.length) return { idle: 1 };
+        const w = {};
+        for (const e of this.trav) w[e.key] = (w[e.key] ?? 0) + e.w;
+        return w;
+      }
       default: return { idle: 1 };
     }
   }
@@ -383,7 +628,7 @@ export class CharacterAnimator {
       yawRate = d / dt;
     }
     this.prevFacing = s.facing;
-    const target = s.grounded ? clamp(-yawRate * this.speed * 0.022, -0.2, 0.2) * this.stateWeights.locomotion : 0;
+    const target = s.grounded && !s.traversal && !s.cover ? clamp(-yawRate * this.speed * 0.022, -0.2, 0.2) * this.stateWeights.locomotion : 0;
     this.lean = damp(this.lean, target, 8, dt);
     this.character.visual.rotation.z = this.lean;
   }
@@ -398,11 +643,14 @@ export class CharacterAnimator {
     if (s.grounded) this.groundSpeed = s.speed;
     this.speed = damp(this.speed, s.grounded ? s.speed : this.speed, 14, dt);
     this.stateTime += dt;
+    this.reverse = !!s.locoReverse;
     this._updateStateMachine(dt, s);
     this._updateStateWeights(dt);
     this._updateLocomotion(dt);
     this._updateCrouch(dt);
     this._updateSlide(dt, s);
+    this._updateTraversal(dt, s);
+    this._updateCover(dt, s);
 
     // One-shot and free-running clip times.
     const t = this.times;
@@ -430,8 +678,27 @@ export class CharacterAnimator {
     }
     for (const [k, a] of Object.entries(this.actions)) a.weight = fw[k];
 
+    this._travWeightPrev = this.stateWeights.traversal;
+    this._covWeightPrev = this.stateWeights.cover;
     this.mixer.update(0); // apply poses at the manually set times
     this._updateLean(dt, s);
+    this._updateWallOffset(dt, fw);
+  }
+
+  /**
+   * Cover: shift the visual toward the wall (local -Z, the back) so the back / palms of
+   * the cover clips touch it. Each cover clip contributes its own offset by its weight,
+   * so the shift fades in and out with the clips.
+   */
+  _updateWallOffset(dt, fw) {
+    const c = this.cov;
+    let off = 0;
+    for (const [k, d] of Object.entries(this.coverDepth)) {
+      if (fw[k] > 0) off += fw[k] * Math.max(0, c.wallDist - COVER_WALL_MARGIN - d);
+    }
+    c.offset = damp(c.offset, off, 14, dt);
+    if (c.offset < 1e-4 && off === 0) c.offset = 0;
+    this.character.visual.position.z = -c.offset;
   }
 
   /** Snapshot for the debug overlay. */
@@ -447,6 +714,8 @@ export class CharacterAnimator {
       speed: this.speed,
       playbackRate: this.playbackRate,
       phase: this.state === AnimState.CROUCH ? this.crouchPhase : this.phase,
+      traversal: this.trav.map((e) => `${e.key}@${e.time.toFixed(2)}s`).join(' + ') || null,
+      coverOffset: this.cov.offset,
     };
   }
 }

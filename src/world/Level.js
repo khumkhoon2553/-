@@ -1,18 +1,21 @@
 import * as THREE from 'three';
 
 // Sandbox parkour level built from boxes. Every block is tagged with a `type`
-// so later systems can query it (cover, wall-run, slide-under, vault, ...).
+// so later systems can query it (cover, slide-under, vault, ...).
 // Future Tripo environment GLBs can be registered with addStaticModel().
 
 const PALETTE = {
   ground: 0x8d939b,
   platform: 0xd6dbe2,
   route: 0xff7a33, // main parkour line
-  cover: 0x3fa392, // Phase 3 cover
+  cover: 0x3fa392, // cover (Phase 5: F to take cover)
   wall: 0x6f7784,
-  wallrun: 0x5a7bd8, // future wall-run surface
+  tallwall: 0x5a7bd8, // tall, long, flat walls (4 m)
   slide: 0xe6b630, // slide-under obstacle (clearance below crouch height)
   crouch: 0x9b6fd6, // crouch-under obstacle (clearance below standing height)
+  mantle: 0x4fa3d1, // mantle ledge (1.0-1.6 m)
+  climb: 0x7b8b9e, // high wall / ledge to grab and climb (1.7-3 m)
+  toohigh: 0x5a5f69, // deliberately out of reach
   vault: 0xff9f66, // future vault-height obstacle
 };
 
@@ -182,9 +185,9 @@ export class Level {
     B({ x: 10, z: -20, w: 2, h: 2.4, d: 0.6, type: 'cover' }); // tall cover
     B({ x: 6, z: -21, w: 0.6, h: 2.4, d: 2, type: 'cover' });
 
-    // --- Far right: long tall wall for future wall-run ---------------
-    B({ x: 17, z: -14, w: 0.6, h: 4, d: 24, type: 'wallrun' });
-    B({ x: 21, z: -14, w: 0.6, h: 4, d: 24, type: 'wallrun' });
+    // --- Far right: two long tall parallel walls (3.4 m apart, 4 m tall) -------
+    B({ x: 17, z: -14, w: 0.6, h: 4, d: 24, type: 'tallwall' });
+    B({ x: 21, z: -14, w: 0.6, h: 4, d: 24, type: 'tallwall' });
 
     // --- Free-run crates near spawn ----------------------------------
     B({ x: 4, z: 6, w: 1.2, h: 0.6, d: 1.2, type: 'platform' });
@@ -193,7 +196,68 @@ export class Level {
     B({ x: -4.5, z: 9, w: 1.4, h: 1.0, d: 1.4, type: 'platform' });
 
     this._buildPhase2Course();
+    this._buildPhase3Course();
+    this._buildPhase5Course();
     return this;
+  }
+
+  // --- Phase 3: vault & climb course (x = -27..-56, runs toward -Z) -----------------
+  // Every lane starts at a green pad (z = 22). Obstacles sit on the ground (no
+  // floating props) and are spaced so the player can get back up to speed.
+  _buildPhase3Course() {
+    const B = (o) => this.addBlock(o);
+    const D = (o) => this.addDecal(o);
+    const START = 0x2f9e5a;
+    const lane = (x) => D({ x, z: 22, w: 3, d: 1.2, color: START });
+
+    // A) Low vault lane (x = -29): bench, low wall, crate row, planter, waist-high wall.
+    lane(-29);
+    B({ x: -29, z: 12, w: 3, h: 0.55, d: 0.5, type: 'vault' });
+    B({ x: -29, z: 4, w: 3, h: 0.7, d: 0.4, type: 'vault' });
+    B({ x: -29, z: -4, w: 3, h: 0.85, d: 0.6, type: 'vault' });
+    B({ x: -29, z: -12, w: 3, h: 0.6, d: 1.0, type: 'vault' });
+    B({ x: -29, z: -20, w: 3, h: 0.95, d: 0.3, type: 'vault' });
+
+    // A2) Side-vault posts (x = -23): 0.7 m wide posts ending 0.2 m left of the lane line.
+    //     Side vaults whose legs swing out past the end of the obstacle (Low Vault) only
+    //     fit obstacles like these; wide walls get the other vault variations.
+    lane(-23);
+    B({ x: -22.85, z: 12, w: 0.7, h: 0.84, d: 0.4, type: 'vault' });
+    B({ x: -22.85, z: 4, w: 0.7, h: 0.75, d: 0.4, type: 'vault' });
+    B({ x: -22.85, z: -4, w: 0.7, h: 0.9, d: 0.3, type: 'vault' });
+
+    // B) Running-vault sequence (x = -35): medium barriers 0.75-1.0 m, 9 m apart —
+    //    sprint through and every vault picks a (non-repeating) variation.
+    lane(-35);
+    [[10, 0.8], [1, 0.9], [-8, 0.75], [-17, 0.85], [-26, 1.0], [-35, 0.8]].forEach(([z, h]) =>
+      B({ x: -35, z, w: 3, h, d: 0.35, type: 'vault' }));
+
+    // C) Mantle ledges (x = -41): platforms 1.0 / 1.25 / 1.5 m, 3 m deep. Mantle up,
+    //    walk off the back, next one.
+    lane(-41);
+    B({ x: -41, z: 10, w: 3, h: 1.0, d: 3, type: 'mantle' });
+    B({ x: -41, z: 1, w: 3, h: 1.25, d: 3, type: 'mantle' });
+    B({ x: -41, z: -8, w: 3, h: 1.5, d: 3, type: 'mantle' });
+
+    // D) High walls (x = -47): 1.9 / 2.3 / 2.7 / 3.6 m walls with deep tops. Run + hold
+    //    Space at the 1.9 / 2.3 m walls for the running wall climb. 2.7 and 3.6 m are
+    //    out of reach (there is no ledge grab / hang).
+    lane(-47);
+    B({ x: -47, z: 8, w: 3, h: 1.9, d: 4, type: 'climb' });
+    B({ x: -47, z: -3, w: 3, h: 2.3, d: 4, type: 'climb' });
+    B({ x: -47, z: -14, w: 3, h: 2.7, d: 4, type: 'climb' });
+    B({ x: -47, z: -26, w: 3, h: 3.6, d: 2, type: 'toohigh' });
+
+    // E) Combined route (x = -53): low vault -> running vault -> mantle onto a 1.3 m
+    //    deck -> running wall climb up the 2.0 m wall above it -> roof (the 2 m gap
+    //    can't be jumped any more: drop down) -> final vault.
+    lane(-53);
+    B({ x: -53, z: 14, w: 3, h: 0.65, d: 0.4, type: 'vault' });
+    B({ x: -53, z: 6, w: 3, h: 0.85, d: 0.35, type: 'vault' });
+    B({ x: -53, z: -4.5, w: 3, h: 1.3, d: 7, type: 'mantle' }); // deck z -1..-8
+    B({ x: -53, z: -11, w: 3, h: 3.3, d: 6, type: 'climb' }); // wall face at z -8 (2.0 m above the deck)
+    B({ x: -53, z: -19, w: 3, h: 3.3, d: 6, type: 'climb' }); // 2 m roof gap (z -14..-16)
+    B({ x: -53, z: -30, w: 3, h: 0.8, d: 0.4, type: 'vault' });
   }
 
   // --- Phase 2: crouch & slide course (x = 26..50, runs toward -Z) ---------------
@@ -253,5 +317,51 @@ export class Level {
     B({ x: 49, z: -19, w: 3.5, h: 1.2, d: 3, type: 'route' });
     B({ x: 49, z: -24.5, w: 3.5, h: 1.2, d: 3, type: 'route' }); // 2.5 m gap
     B({ x: 49, z: -27.5, w: 3.5, h: 2.2, d: 3, type: 'route' }); // step up +1 m
+  }
+
+  // --- Phase 5: cover course (x = -4..-42, z = -38..-76) ---------------------------
+  // Green pads at z = -38; walk up to a block and press F. Faces toward the pads (+Z)
+  // unless noted. Low cover 0.9-1.4 m (crouched), high cover from 1.45 m (standing).
+  _buildPhase5Course() {
+    const B = (o) => this.addBlock({ type: 'cover', ...o });
+    const D = (o) => this.addDecal(o);
+    const START = 0x2f9e5a;
+    const pad = (x) => D({ x, z: -38, w: 3, d: 1.2, color: START });
+
+    // A) Long straight covers (x = -8): low 1.0 m x 10 m, then high 1.9 m x 10 m.
+    pad(-8);
+    B({ x: -8, z: -44, w: 10, h: 1.0, d: 0.6 });
+    B({ x: -8, z: -54, w: 10, h: 1.9, d: 0.6 });
+
+    // B) Connected sections (x = -21): flush blocks low 1.0 -> high 1.8 -> low 1.25 -> high 2.2
+    //    form one surface; moving along it switches crouch <-> stand. Behind it: a
+    //    gapped row (1.0 / 1.6 / 2.4 m gaps) of 2.5 m low covers.
+    pad(-21);
+    B({ x: -25.5, z: -44, w: 3, h: 1.0, d: 0.6 });
+    B({ x: -22.5, z: -44, w: 3, h: 1.8, d: 0.6 });
+    B({ x: -19.5, z: -44, w: 3, h: 1.25, d: 0.6 });
+    B({ x: -16.5, z: -44, w: 3, h: 2.2, d: 0.6 });
+    B({ x: -27.25, z: -52, w: 2.5, h: 1.1, d: 0.6 }); // gap 1.0 ->
+    B({ x: -23.75, z: -52, w: 2.5, h: 1.1, d: 0.6 }); // gap 1.6 ->
+    B({ x: -19.65, z: -52, w: 2.5, h: 1.1, d: 0.6 }); // gap 2.4 ->
+    B({ x: -14.75, z: -52, w: 2.5, h: 1.1, d: 0.6 });
+
+    // C) Corners and edges (x = -34): an L-shaped low wall (outer corner at its right
+    //    end, inner corner where the arm meets it), a 1.6 x 1.6 m low box and a 2 x 2 m
+    //    high box to go round, and a 4 m wall with free ends.
+    pad(-34);
+    B({ x: -36, z: -44, w: 5, h: 1.1, d: 0.6 }); // front face z -43.7, x -38.5..-33.5
+    B({ x: -33.8, z: -46.3, w: 0.6, h: 1.1, d: 4 }); // arm behind its right end (inner corner on the -x side)
+    B({ x: -39, z: -53, w: 1.6, h: 1.2, d: 1.6 }); // low box: 4 outer corners
+    B({ x: -33, z: -53, w: 2, h: 2.0, d: 2 }); // high box: 4 outer corners
+    B({ x: -36, z: -61, w: 4, h: 1.0, d: 0.6 }); // plain wall with two edges
+
+    // D) Not cover (x = -8, z -62..-72): too low (0.6 m: vault it), a post (0.3 m
+    //    wide), and a bar on posts (gap underneath).
+    B({ x: -11, z: -64, w: 3, h: 0.6, d: 0.6, type: 'vault' });
+    B({ x: -7, z: -64, w: 0.3, h: 1.6, d: 0.3, type: 'wall' });
+    B({ x: -4.5, z: -64, w: 0.25, h: 1.2, d: 0.25, type: 'wall' });
+    B({ x: -2.5, z: -64, w: 0.25, h: 1.2, d: 0.25, type: 'wall' });
+    B({ x: -3.5, y: 0.9, z: -64, w: 2.3, h: 0.3, d: 0.25, type: 'wall' });
   }
 }

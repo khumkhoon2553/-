@@ -7,7 +7,14 @@ import { Level } from '../world/Level.js';
 import { CharacterModel } from '../character/CharacterModel.js';
 import { ProceduralAnimator } from '../character/ProceduralAnimator.js';
 import { CharacterAnimator } from '../animation/CharacterAnimator.js';
-import { loadAnimationLibrary } from '../animation/AnimationLibrary.js';
+import { loadAnimationLibrary, TRAVERSAL_POOLS } from '../animation/AnimationLibrary.js';
+import { PoolRegistry } from '../parkour/ClipPool.js';
+import { ParkourController } from '../parkour/ParkourController.js';
+import { ObstacleProbe } from '../parkour/ObstacleProbe.js';
+import { CoverController } from '../cover/CoverController.js';
+import { WeaponController } from '../weapon/WeaponController.js';
+import { WEAPON } from '../weapon/weaponConfig.js';
+import animationFiles from 'virtual:animation-manifest';
 import { PlayerController } from '../character/PlayerController.js';
 import { ThirdPersonCamera } from '../camera/ThirdPersonCamera.js';
 import { HUD } from '../ui/HUD.js';
@@ -51,7 +58,15 @@ export class Game {
     }
 
     this.animator = await this._createAnimator();
+    this.parkour = this._createParkour();
+    this.cover = new CoverController({ collision: this.collision, probe: this.parkour?.probe ?? new ObstacleProbe(this.collision), config: CONFIG.player });
+    // Cover clips (if loaded): back-to-wall sneaks and turns; otherwise fallback clips.
+    this.cover.setAnimSet(this.animator.coverAnimSet?.() ?? null);
+    this.weapon = await this._createWeapon(loader);
     this.player = new PlayerController({
+      weapon: this.weapon,
+      cover: this.cover,
+      parkour: this.parkour,
       input: this.input,
       collision: this.collision,
       cameraRig: this.cameraRig,
@@ -59,6 +74,11 @@ export class Game {
       config: CONFIG.player,
       physics: CONFIG.physics,
     });
+    if (this.weapon) {
+      this.weapon.attach(this.player); // rest pose: before the first animation update
+      this.cameraRig.setAim(0, WEAPON.aimCamera);
+      console.info('[Weapon] UZI', JSON.stringify(this.weapon.model.info), this.weapon.mounted ? 'mounted in RightHand' : 'fallback mount (no hand bone)');
+    }
     // Slide collision height follows the slide clip's real body height during the drop-in.
     this.player.setSlideProfile(this.animator.slideProfile?.() ?? null);
     this.cameraRig.yaw = 0;
@@ -78,6 +98,31 @@ export class Game {
     this.renderer.setAnimationLoop((t) => this._frame(t));
   }
 
+  /** Phase 6 weapon (optional: the game runs without it if the model fails to load). */
+  async _createWeapon(loader) {
+    const w = new WeaponController({ scene: this.scene, input: this.input, camera: this.camera, cameraRig: this.cameraRig, character: this.character, collision: this.collision });
+    try {
+      this.hud.setLoadingText('Weapon…');
+      await w.load(loader);
+      return w;
+    } catch (err) {
+      console.error('[Weapon] UZI failed to load:', err);
+      this.hud.warn(`Weapon model failed to load (${err.message}). Weapon disabled.`);
+      return null;
+    }
+  }
+
+  /** Traversal system: needs the clip-based animator and its traversal pools. */
+  _createParkour() {
+    if (!this.clips) return null;
+    const pools = new PoolRegistry(this.clips, TRAVERSAL_POOLS);
+    const summary = pools.summary();
+    console.info('[Parkour] clip pools:', Object.entries(summary).map(([k, v]) => `${k}=${v.length ? v.join(',') : '(none)'}`).join('  '));
+    const missing = ['runningVault', 'mantle', 'wallClimb'].filter((k) => !pools.has(k));
+    if (missing.length) this.hud.warn(`Parkour clips missing: ${missing.join(', ')} — those actions are disabled.`);
+    return new ParkourController({ collision: this.collision, pools, config: CONFIG.player });
+  }
+
   /** Clip-based animator; the procedural layer is only a fallback if clips can't be used. */
   async _createAnimator() {
     const rig = this.character.rig;
@@ -85,6 +130,7 @@ export class Game {
     this.hud.setLoadingText('Animations…');
     const { clips, errors } = await loadAnimationLibrary(CONFIG.animation.baseUrl, rig, {
       onProgress: (f) => this.hud.setLoadingProgress(f, 'Animations…'),
+      files: animationFiles,
     });
     for (const e of errors) console.error(`[Animation] ${e.file} (${e.key}): ${e.message}`);
     const missingCore = CONFIG.animation.required.filter((k) => !clips[k]);
@@ -96,10 +142,19 @@ export class Game {
     for (const [k, c] of Object.entries(clips)) {
       console.info(
         `[Animation] ${k}: ${c.file} [${c.start.toFixed(2)}–${c.end.toFixed(2)}s]` +
-          (c.loop ? ` speed ${c.naturalSpeed.toFixed(2)} m/s, stride ${c.stride.toFixed(2)} m` : ''),
+          (c.cover && c.loop
+            ? ` sideways ${c.lateralSpeed.toFixed(2)} m/s, hold frame ${c.holdTime.toFixed(2)}s`
+            : c.loop && !c.pool ? ` speed ${c.naturalSpeed.toFixed(2)} m/s, stride ${c.stride.toFixed(2)} m` : '') +
+          (c.turn && c.meta ? ` [cover turn, root shift ${c.meta.shiftX.toFixed(2)} m]` : '') +
+          (c.pool ? ` [pool ${c.pool}]` : ''),
       );
     }
-    return new CharacterAnimator(this.character, clips, CONFIG.player);
+    this.clips = clips;
+    const animator = new CharacterAnimator(this.character, clips, CONFIG.player);
+    for (const h of ['low', 'high']) {
+      if (!animator.coverSets[h]) console.info(`[Animation] no ${h} cover sneak clips — ${h} cover uses the fallback clips`);
+    }
+    return animator;
   }
 
   _setupRenderer() {
@@ -148,17 +203,22 @@ export class Game {
     this.timer.update(timestamp);
     const dt = Math.min(this.timer.getDelta(), CONFIG.physics.maxDt);
     this.cameraRig.updateRotation();
+    this.weapon?.preUpdate(dt);
     this.player.update(dt);
     this.animator.update(dt, this.player.getAnimationState());
+    this.weapon?.preCamera(dt);
     this.cameraRig.updatePosition(dt, this.player.position, this.player.sprintRatio);
+    this.weapon?.update(dt); // aim point, holding pose (after the mixer), firing, effects
 
     // Keep the shadow frustum centered on the player.
     this.sun.position.copy(this.player.position).add(SUN_OFFSET);
     this.sun.target.position.copy(this.player.position);
 
     this.hud.update(dt, this.player, CONFIG.player.sprintSpeed);
+    this.hud.setPrompt(this.player.coverPrompt);
+    this.hud.updateWeapon(this.weapon?.hudInfo() ?? null);
     if (this.input.wasActionPressed('debug')) this.hud.toggleDebug();
-    this.hud.updateAnimDebug(this.animator.getDebugInfo?.() ?? null, this.player.state, this.player);
+    this.hud.updateAnimDebug(this.animator.getDebugInfo?.() ?? null, this.player.state, this.player, this.parkour?.debugInfo(), this.cover?.debugInfo(), this.weapon?.debugInfo());
     this.renderer.render(this.scene, this.camera);
     this.input.endFrame();
   }
